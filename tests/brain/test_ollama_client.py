@@ -50,6 +50,24 @@ def test_analyze_sends_image_and_parses_observation() -> None:
     assert observation.scene == "indoor"
 
 
+def test_num_ctx_is_sent_when_configured() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content.decode()))
+        return httpx.Response(200, json={"message": {"content": json.dumps(_OBSERVATION)}})
+
+    client = OllamaVisionClient(
+        base_url="http://127.0.0.1:11434",
+        model="gemma3:4b",
+        timeout_seconds=5,
+        num_ctx=2048,
+        transport=httpx.MockTransport(handler),
+    )
+    asyncio.run(client.analyze(_JPEG))
+    assert captured["options"] == {"temperature": 0.2, "num_predict": 256, "num_ctx": 2048}
+
+
 def test_analyze_trims_overlong_description() -> None:
     payload = {**_OBSERVATION, "description": "x" * 600, "objects": ["  lamp  ", "lamp", 3]}
 

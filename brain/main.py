@@ -10,8 +10,10 @@ import uvicorn
 from fastapi import FastAPI
 
 from brain.api.health import router as health_router
+from brain.api.robot import router as robot_router
 from brain.api.vision import router as vision_router
 from brain.config import get_settings
+from brain.personality.personality import Personality
 from brain.vision.gate import InferenceGate
 from shared.constants import APP_VERSION, SERVICE_BRAIN
 from shared.logging_config import setup_logging
@@ -37,8 +39,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     app = FastAPI(title="BEEBO BRAIN", version=APP_VERSION, lifespan=lifespan)
     app.state.inference_gate = InferenceGate()
+    app.state.personality = Personality()
     app.include_router(health_router)
     app.include_router(vision_router)
+    app.include_router(robot_router)
     return app
 
 

@@ -1,6 +1,6 @@
-"""The analyze response BODY will trust later is the shared schema, with no reaction yet."""
+"""The analyze response BODY trusts is the shared schema, including the reaction."""
 
-from shared.schemas import Observation, VisionAnalyzeResponse
+from shared.schemas import Expression, Observation, Reaction, VisionAnalyzeResponse
 
 
 def test_success_payload_shape() -> None:
@@ -11,10 +11,11 @@ def test_success_payload_shape() -> None:
             objects=["person", "chair"],
             scene="indoor",
         ),
+        reaction=Reaction(expression=Expression.HAPPY, reason="A person is here."),
         processing_time_ms=1200,
     )
-    dumped = body.model_dump()
-    assert set(dumped) == {"success", "observation", "processing_time_ms", "error"}
+    dumped = body.model_dump(mode="json")
+    assert set(dumped) == {"success", "observation", "reaction", "processing_time_ms", "error"}
     assert dumped["observation"]["objects"] == ["person", "chair"]
+    assert dumped["reaction"] == {"expression": "happy", "reason": "A person is here."}
     assert dumped["error"] is None
-    assert "reaction" not in dumped

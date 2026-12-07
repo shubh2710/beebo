@@ -9,6 +9,7 @@ from brain.api.vision import get_vision_client
 from brain.config.settings import get_settings
 from brain.main import create_app
 from brain.vision.errors import ModelOutputError, OllamaTimeoutError, OllamaUnavailableError
+from shared.schemas.reaction import Expression
 from shared.schemas.vision import Observation, VisionAnalyzeResponse
 
 _JPEG = b"\xff\xd8\xff\xd9"
@@ -73,7 +74,8 @@ def test_analyze_returns_observation_and_time() -> None:
     assert parsed.observation == _OBSERVATION
     assert parsed.error is None
     assert parsed.processing_time_ms >= 0
-    assert "reaction" not in body
+    assert parsed.reaction is not None
+    assert parsed.reaction.expression == Expression.HAPPY
     assert stub.calls == 1
     assert stub.last_image == _JPEG
 
@@ -143,6 +145,7 @@ def test_bad_model_output_is_502() -> None:
         response = _post(client, _JPEG)
     assert response.status_code == 502
     assert response.json()["observation"] is None
+    assert response.json()["reaction"] is None
 
 
 def test_unexpected_error_is_500_without_leaking_the_exception() -> None:

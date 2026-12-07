@@ -1,28 +1,122 @@
 """BEEBO BODY entry point. Run from the repository root: python -m body.main
 
-Milestone 1: loads configuration and logs only. Camera, eyes and
-networking arrive in later milestones.
+The eye loop runs on the main thread. Camera capture and BRAIN requests run on a
+background thread, so a slow AI call never freezes the eyes.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
+import threading
+import time
+from collections.abc import Callable
 
-from body.config import get_settings
+from body.app import run_eyes, run_headless
+from body.camera.capture import FrameSource, OpenCvCamera
+from body.communication.board import ReactionBoard
+from body.communication.brain_client import BrainClient
+from body.communication.worker import LookSettings, LookWorker
+from body.config import BodySettings, get_settings
 from shared.constants import APP_VERSION, SERVICE_BODY
 from shared.logging_config import setup_logging
 
 logger = logging.getLogger(__name__)
 
+_WORKER_JOIN_SECONDS = 2.0
 
-def main() -> int:
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     settings = get_settings()
     setup_logging(SERVICE_BODY, settings.log_level, settings.log_json)
     logger.info(
-        "BEEBO BODY started (foundation only)",
+        "BEEBO BODY started",
         extra={"version": APP_VERSION, "brain_url": settings.brain_url},
     )
+
+    deadline = time.monotonic() + args.seconds if args.seconds > 0 else None
+    board = ReactionBoard()
+    stop = threading.Event()
+    brain = BrainClient(settings.brain_url, settings.request_timeout_seconds)
+    health = brain.health()
+    if health is None:
+        logger.warning("BRAIN is not reachable yet", extra={"brain_url": settings.brain_url})
+    else:
+        board.set_online(True)
+        logger.info("BRAIN is reachable", extra={"brain_version": health.version})
+
+    worker = LookWorker(brain, board, _look_settings(settings), _camera_opener(settings))
+    thread = threading.Thread(target=worker.run, args=(stop,), name="look-worker", daemon=True)
+    thread.start()
+
+    try:
+        _run_front(settings, board, stop, deadline)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        thread.join(_WORKER_JOIN_SECONDS)
+        # A worker stuck opening the camera or in a long BRAIN request still uses the client;
+        # the daemon thread ends with the process.
+        if not thread.is_alive():
+            brain.close()
+        logger.info("BEEBO BODY stopped")
     return 0
+
+
+def _run_front(
+    settings: BodySettings,
+    board: ReactionBoard,
+    stop: threading.Event,
+    deadline: float | None,
+) -> None:
+    if settings.display_enabled:
+        try:
+            run_eyes(
+                board,
+                stop,
+                settings.window_width,
+                settings.window_height,
+                settings.fullscreen,
+                settings.fps,
+                deadline,
+            )
+            return
+        except Exception:
+            logger.exception("could not open the eye display; continuing without it")
+    run_headless(board, stop, deadline)
+
+
+def _camera_opener(settings: BodySettings) -> Callable[[], FrameSource] | None:
+    if not settings.camera_enabled:
+        return None
+
+    def open_camera() -> FrameSource:
+        return OpenCvCamera(settings.camera_index, settings.camera_width, settings.camera_height)
+
+    return open_camera
+
+
+def _look_settings(settings: BodySettings) -> LookSettings:
+    return LookSettings(
+        interval_seconds=settings.look_interval_seconds,
+        max_idle_seconds=settings.max_idle_look_seconds,
+        change_threshold=settings.change_threshold,
+        upload_max_width=settings.upload_max_width,
+        jpeg_quality=settings.jpeg_quality,
+    )
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m body.main", description="BEEBO BODY")
+    parser.add_argument(
+        "--seconds",
+        type=float,
+        default=0.0,
+        help="Stop after this many seconds (0 = run until closed).",
+    )
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":

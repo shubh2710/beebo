@@ -1,4 +1,4 @@
-"""POST /api/v1/vision/analyze — one local image in, one observation out."""
+"""POST /api/v1/vision/analyze — one local image in, one observation and reaction out."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from brain.config import get_settings
+from brain.personality.personality import Personality
 from brain.vision.client import OllamaVisionClient
 from brain.vision.errors import (
     ImageRejectedError,
@@ -40,6 +41,7 @@ def get_vision_client() -> OllamaVisionClient:
         base_url=settings.ollama_base_url,
         model=settings.ollama_model,
         timeout_seconds=settings.ollama_timeout_seconds,
+        num_ctx=settings.ollama_num_ctx,
     )
 
 
@@ -65,6 +67,7 @@ async def analyze_image(
 
     settings = get_settings()
     gate: InferenceGate = request.app.state.inference_gate
+    personality: Personality = request.app.state.personality
     try:
         image_bytes = await read_image(image, settings.max_image_bytes)
     except ImageRejectedError as exc:
@@ -91,20 +94,23 @@ async def analyze_image(
             return _failure(500, "Vision analysis failed.", elapsed)
 
         elapsed = _elapsed_ms(started)
+        reaction = personality.react(observation)
         logger.info(
             "vision analysis completed",
             extra={
                 "processing_time_ms": elapsed,
                 "scene": observation.scene,
                 "object_count": len(observation.objects),
+                "expression": reaction.expression.value,
             },
         )
         body = VisionAnalyzeResponse(
             success=True,
             observation=observation,
+            reaction=reaction,
             processing_time_ms=elapsed,
         )
-        return JSONResponse(status_code=200, content=body.model_dump())
+        return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
     finally:
         gate.release()
 

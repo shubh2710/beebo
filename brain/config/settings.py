@@ -20,6 +20,11 @@ class BrainSettings(CommonSettings):
     ollama_timeout_seconds: float = Field(
         default=120.0, gt=0, le=600, validation_alias="BEEBO_BRAIN_OLLAMA_TIMEOUT_SECONDS"
     )
+    # One image (~256 tokens), the prompt and a 256-token reply fit easily; a smaller
+    # context than Ollama's default keeps RAM use down on a 16 GB laptop.
+    ollama_num_ctx: int = Field(
+        default=2048, ge=512, le=32768, validation_alias="BEEBO_BRAIN_OLLAMA_NUM_CTX"
+    )
     max_image_bytes: int = Field(
         default=5_000_000, gt=0, validation_alias="BEEBO_BRAIN_MAX_IMAGE_BYTES"
     )

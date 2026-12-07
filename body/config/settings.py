@@ -10,6 +10,43 @@ class BodySettings(CommonSettings):
 
     brain_host: str = Field(default="127.0.0.1", validation_alias="BEEBO_BODY_BRAIN_HOST")
     brain_port: int = Field(default=8000, ge=1, le=65535, validation_alias="BEEBO_BODY_BRAIN_PORT")
+    # Longer than BRAIN's Ollama timeout so BRAIN can report its own timeout first.
+    request_timeout_seconds: float = Field(
+        default=150.0, gt=0, le=900, validation_alias="BEEBO_BODY_REQUEST_TIMEOUT_SECONDS"
+    )
+
+    camera_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_CAMERA_ENABLED")
+    camera_index: int = Field(default=0, ge=0, validation_alias="BEEBO_BODY_CAMERA_INDEX")
+    camera_width: int = Field(
+        default=640, ge=64, le=4096, validation_alias="BEEBO_BODY_CAMERA_WIDTH"
+    )
+    camera_height: int = Field(
+        default=480, ge=48, le=4096, validation_alias="BEEBO_BODY_CAMERA_HEIGHT"
+    )
+    upload_max_width: int = Field(
+        default=512, ge=64, le=4096, validation_alias="BEEBO_BODY_UPLOAD_MAX_WIDTH"
+    )
+    jpeg_quality: int = Field(default=70, ge=10, le=100, validation_alias="BEEBO_BODY_JPEG_QUALITY")
+
+    look_interval_seconds: float = Field(
+        default=3.0, ge=0.2, le=600, validation_alias="BEEBO_BODY_LOOK_INTERVAL_SECONDS"
+    )
+    max_idle_look_seconds: float = Field(
+        default=30.0, ge=1, le=3600, validation_alias="BEEBO_BODY_MAX_IDLE_LOOK_SECONDS"
+    )
+    change_threshold: float = Field(
+        default=8.0, ge=0, le=255, validation_alias="BEEBO_BODY_CHANGE_THRESHOLD"
+    )
+
+    display_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_DISPLAY_ENABLED")
+    fullscreen: bool = Field(default=False, validation_alias="BEEBO_BODY_FULLSCREEN")
+    window_width: int = Field(
+        default=800, ge=160, le=7680, validation_alias="BEEBO_BODY_WINDOW_WIDTH"
+    )
+    window_height: int = Field(
+        default=480, ge=120, le=4320, validation_alias="BEEBO_BODY_WINDOW_HEIGHT"
+    )
+    fps: int = Field(default=30, ge=5, le=120, validation_alias="BEEBO_BODY_FPS")
 
     @property
     def brain_url(self) -> str:

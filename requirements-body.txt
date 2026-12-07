@@ -1,2 +1,7 @@
 pydantic>=2.6,<3.0
 pydantic-settings>=2.2,<3.0
+httpx>=0.27,<1.0
+# Headless build: BODY draws with Pygame, so OpenCV's own GUI is not needed.
+opencv-python-headless>=4.8,<5.0
+numpy>=1.26
+pygame>=2.6,<3.0

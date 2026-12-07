@@ -21,4 +21,4 @@ BEEBO is an AI-powered robotic pet made of two independent Python apps:
 - Lint: `ruff check .`
 
 ## Status
-Milestone 2 (local vision AI) implemented. Next: Milestone 3 (webcam), pending approval.
+Milestones 1–7 implemented (1.0.0): webcam, animated eyes, personality, Pi communication, optimization. See docs/architecture.md for the decisions per milestone.

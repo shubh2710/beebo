@@ -1,8 +1,10 @@
-"""Vision analysis contract. Reaction fields arrive with the decision engine (Milestone 5)."""
+"""Vision analysis contract: what BRAIN saw and how BEEBO reacts to it."""
 
 from typing import Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from shared.schemas.reaction import Reaction
 
 _MAX_DESCRIPTION = 500
 _MAX_SCENE = 80
@@ -41,17 +43,18 @@ class VisionAnalyzeResponse(BaseModel):
 
     success: bool
     observation: Observation | None = None
+    reaction: Reaction | None = None
     processing_time_ms: int = Field(ge=0)
     error: str | None = None
 
     @model_validator(mode="after")
     def success_matches_payload(self) -> Self:
-        if self.success and self.observation is None:
-            raise ValueError("successful analysis requires an observation")
+        if self.success and (self.observation is None or self.reaction is None):
+            raise ValueError("successful analysis requires an observation and a reaction")
         if self.success and self.error:
             raise ValueError("successful analysis cannot include an error")
-        if not self.success and self.observation is not None:
-            raise ValueError("failed analysis cannot include an observation")
+        if not self.success and (self.observation is not None or self.reaction is not None):
+            raise ValueError("failed analysis cannot include an observation or a reaction")
         if not self.success and not (self.error and self.error.strip()):
             raise ValueError("failed analysis requires an error")
         return self

@@ -23,14 +23,19 @@ class OllamaVisionClient:
         base_url: str,
         model: str,
         timeout_seconds: float,
+        num_ctx: int | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._timeout_seconds = timeout_seconds
+        self._num_ctx = num_ctx
         self._transport = transport
 
     async def analyze(self, image_bytes: bytes) -> Observation:
+        options: dict[str, object] = {"temperature": 0.2, "num_predict": MAX_OUTPUT_TOKENS}
+        if self._num_ctx is not None:
+            options["num_ctx"] = self._num_ctx
         payload = {
             "model": self._model,
             "messages": [
@@ -43,7 +48,7 @@ class OllamaVisionClient:
             "stream": False,
             "format": OBSERVATION_FORMAT,
             "keep_alive": KEEP_ALIVE,
-            "options": {"temperature": 0.2, "num_predict": MAX_OUTPUT_TOKENS},
+            "options": options,
         }
         timeout = httpx.Timeout(self._timeout_seconds)
         try:

@@ -1,0 +1,22 @@
+# systemd unit: start BEEBO BODY on boot (Raspberry Pi).
+# Install: sudo cp scripts/beebo-body.service /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now beebo-body
+[Unit]
+Description=BEEBO BODY (camera and eyes)
+After=network-online.target graphical.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/beebo
+ExecStart=/home/pi/beebo/.venv/bin/python -m body.main
+Restart=on-failure
+RestartSec=5
+# Desktop session (Wayland on Bookworm). Without a desktop, use kmsdrm instead.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=DISPLAY=:0
+#Environment=SDL_VIDEODRIVER=kmsdrm
+
+[Install]
+WantedBy=graphical.target
