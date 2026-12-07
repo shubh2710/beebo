@@ -1,0 +1,55 @@
+"""BEEBO BRAIN entry point. Run from the repository root: python -m brain.main"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import uvicorn
+from fastapi import FastAPI
+
+from brain.api.health import router as health_router
+from brain.api.vision import router as vision_router
+from brain.config import get_settings
+from brain.vision.gate import InferenceGate
+from shared.constants import APP_VERSION, SERVICE_BRAIN
+from shared.logging_config import setup_logging
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    logger.info(
+        "BEEBO BRAIN started",
+        extra={
+            "version": APP_VERSION,
+            "ollama_model": settings.ollama_model,
+            "ollama_url": settings.ollama_base_url,
+        },
+    )
+    yield
+    logger.info("BEEBO BRAIN stopped")
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="BEEBO BRAIN", version=APP_VERSION, lifespan=lifespan)
+    app.state.inference_gate = InferenceGate()
+    app.include_router(health_router)
+    app.include_router(vision_router)
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    settings = get_settings()
+    setup_logging(SERVICE_BRAIN, settings.log_level, settings.log_json)
+    uvicorn.run(app, host=settings.host, port=settings.port, log_config=None)
+
+
+if __name__ == "__main__":
+    main()

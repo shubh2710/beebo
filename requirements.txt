@@ -1,0 +1,3 @@
+# Everything needed on the laptop (Brain + Body + tests).
+# On the Raspberry Pi install only: pip install -r requirements-body.txt
+-r requirements-dev.txt

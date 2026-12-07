@@ -1,0 +1,129 @@
+"""POST /api/v1/vision/analyze — one local image in, one observation out."""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi.responses import JSONResponse
+
+from brain.config import get_settings
+from brain.vision.client import OllamaVisionClient
+from brain.vision.errors import (
+    ImageRejectedError,
+    ModelOutputError,
+    OllamaTimeoutError,
+    OllamaUnavailableError,
+    VisionError,
+)
+from brain.vision.gate import InferenceGate
+from brain.vision.images import read_image
+from shared.constants import API_V1_PREFIX
+from shared.schemas.vision import VisionAnalyzeResponse
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix=API_V1_PREFIX, tags=["vision"])
+
+_ERROR_STATUS: dict[type[VisionError], int] = {
+    OllamaTimeoutError: 504,
+    OllamaUnavailableError: 503,
+    ModelOutputError: 502,
+}
+
+
+def get_vision_client() -> OllamaVisionClient:
+    settings = get_settings()
+    return OllamaVisionClient(
+        base_url=settings.ollama_base_url,
+        model=settings.ollama_model,
+        timeout_seconds=settings.ollama_timeout_seconds,
+    )
+
+
+@router.post(
+    "/vision/analyze",
+    response_model=VisionAnalyzeResponse,
+    responses={
+        400: {"model": VisionAnalyzeResponse},
+        413: {"model": VisionAnalyzeResponse},
+        429: {"model": VisionAnalyzeResponse},
+        500: {"model": VisionAnalyzeResponse},
+        502: {"model": VisionAnalyzeResponse},
+        503: {"model": VisionAnalyzeResponse},
+        504: {"model": VisionAnalyzeResponse},
+    },
+)
+async def analyze_image(
+    request: Request,
+    image: Annotated[UploadFile, File(description="One JPEG or PNG frame.")],
+    client: Annotated[OllamaVisionClient, Depends(get_vision_client)],
+) -> JSONResponse:
+    """Analyze one image with the local Ollama model. Only one call runs at a time."""
+
+    settings = get_settings()
+    gate: InferenceGate = request.app.state.inference_gate
+    try:
+        image_bytes = await read_image(image, settings.max_image_bytes)
+    except ImageRejectedError as exc:
+        return _failure(exc.status_code, exc.message, 0)
+
+    if not await gate.try_acquire():
+        logger.info("vision request rejected because inference is already running")
+        return _failure(429, "A vision request is already running.", 0)
+
+    started = time.perf_counter()
+    try:
+        try:
+            observation = await client.analyze(image_bytes)
+        except VisionError as exc:
+            elapsed = _elapsed_ms(started)
+            logger.warning(
+                "vision analysis failed",
+                extra={"error": exc.message, "processing_time_ms": elapsed},
+            )
+            return _failure(_status_for(exc), exc.message, elapsed)
+        except Exception:
+            elapsed = _elapsed_ms(started)
+            logger.exception("vision analysis failed unexpectedly")
+            return _failure(500, "Vision analysis failed.", elapsed)
+
+        elapsed = _elapsed_ms(started)
+        logger.info(
+            "vision analysis completed",
+            extra={
+                "processing_time_ms": elapsed,
+                "scene": observation.scene,
+                "object_count": len(observation.objects),
+            },
+        )
+        body = VisionAnalyzeResponse(
+            success=True,
+            observation=observation,
+            processing_time_ms=elapsed,
+        )
+        return JSONResponse(status_code=200, content=body.model_dump())
+    finally:
+        gate.release()
+
+
+def _status_for(exc: VisionError) -> int:
+    for error_type, status in _ERROR_STATUS.items():
+        if isinstance(exc, error_type):
+            return status
+    return 500
+
+
+def _failure(status_code: int, message: str, processing_time_ms: int) -> JSONResponse:
+    body = VisionAnalyzeResponse(
+        success=False,
+        processing_time_ms=processing_time_ms,
+        error=message,
+    )
+    return JSONResponse(status_code=status_code, content=body.model_dump())
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
