@@ -27,5 +27,15 @@ ollama serve
 
 Without Ollama, BRAIN still runs and answers `/health`; analysis returns 503, and BODY keeps the eyes running and retries with a growing delay.
 
+## Talking and the AI response log
+BODY speaks what BRAIN saw (for example "Hello! A person is sitting nearby.") using the system voice: Windows needs nothing extra; Raspberry Pi OS needs `sudo apt install espeak-ng`. It talks at most once every `BEEBO_BODY_SPEECH_MIN_INTERVAL_SECONDS` and never repeats a sentence. Turn it off with `BEEBO_BODY_SPEECH_ENABLED=false`.
+
+Every AI response is logged in three places:
+- BRAIN console: `AI response: <description> | objects: ... | scene: ... | reaction: ... | <ms>`
+- `logs/ai_responses.jsonl`: one JSON object per look, rotated at 1 MB (3 backups). Change the path with `BEEBO_BRAIN_AI_LOG_FILE`, or leave it empty to turn it off.
+- BODY console: `saw: <description> | reaction: ...`
+
+With `BEEBO_LOG_LEVEL=DEBUG` BRAIN also logs the model's raw reply.
+
 ## Camera and eyes
 OpenCV (headless) and Pygame are installed by the setup script. If you have more than one camera, set `BEEBO_BODY_CAMERA_INDEX`. To run without a camera or window, set `BEEBO_BODY_CAMERA_ENABLED=false` or `BEEBO_BODY_DISPLAY_ENABLED=false`. See `.env.example` for all options and `docs/raspberry_pi.md` for the robot.

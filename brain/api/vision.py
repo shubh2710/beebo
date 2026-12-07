@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from brain.config import get_settings
 from brain.personality.personality import Personality
+from brain.vision.ai_log import AiResponseLog
 from brain.vision.client import OllamaVisionClient
 from brain.vision.errors import (
     ImageRejectedError,
@@ -68,6 +69,7 @@ async def analyze_image(
     settings = get_settings()
     gate: InferenceGate = request.app.state.inference_gate
     personality: Personality = request.app.state.personality
+    ai_log: AiResponseLog = request.app.state.ai_log
     try:
         image_bytes = await read_image(image, settings.max_image_bytes)
     except ImageRejectedError as exc:
@@ -96,7 +98,13 @@ async def analyze_image(
         elapsed = _elapsed_ms(started)
         reaction = personality.react(observation)
         logger.info(
-            "vision analysis completed",
+            "AI response: %s | objects: %s | scene: %s | reaction: %s (%s) | %d ms",
+            observation.description,
+            ", ".join(observation.objects) or "none",
+            observation.scene,
+            reaction.expression.value,
+            reaction.reason,
+            elapsed,
             extra={
                 "processing_time_ms": elapsed,
                 "scene": observation.scene,
@@ -104,6 +112,7 @@ async def analyze_image(
                 "expression": reaction.expression.value,
             },
         )
+        ai_log.record(settings.ollama_model, observation, reaction, elapsed)
         body = VisionAnalyzeResponse(
             success=True,
             observation=observation,

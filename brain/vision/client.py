@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 
 import httpx
 
@@ -11,6 +12,8 @@ from brain.vision.errors import ModelOutputError, OllamaTimeoutError, OllamaUnav
 from brain.vision.parsing import parse_model_content
 from brain.vision.prompt import ANALYZE_PROMPT, KEEP_ALIVE, MAX_OUTPUT_TOKENS, OBSERVATION_FORMAT
 from shared.schemas.vision import Observation
+
+logger = logging.getLogger(__name__)
 
 _ERROR_LIMIT = 300
 
@@ -72,6 +75,7 @@ class OllamaVisionClient:
             content = body["message"]["content"]
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise ModelOutputError("Ollama returned an unexpected response.") from exc
+        logger.debug("model raw response: %s", content)
         return parse_model_content(content)
 
     def _http_error(self, response: httpx.Response) -> str:

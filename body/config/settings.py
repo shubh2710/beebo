@@ -38,6 +38,13 @@ class BodySettings(CommonSettings):
         default=8.0, ge=0, le=255, validation_alias="BEEBO_BODY_CHANGE_THRESHOLD"
     )
 
+    speech_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_SPEECH_ENABLED")
+    # -10 (slow) to 10 (fast)
+    speech_rate: int = Field(default=0, ge=-10, le=10, validation_alias="BEEBO_BODY_SPEECH_RATE")
+    speech_min_interval_seconds: float = Field(
+        default=10.0, ge=0, le=3600, validation_alias="BEEBO_BODY_SPEECH_MIN_INTERVAL_SECONDS"
+    )
+
     display_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_DISPLAY_ENABLED")
     fullscreen: bool = Field(default=False, validation_alias="BEEBO_BODY_FULLSCREEN")
     window_width: int = Field(

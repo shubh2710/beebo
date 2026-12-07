@@ -10,6 +10,7 @@ from body.communication.brain_client import LookResult, LookStatus
 from body.communication.worker import MAX_BACKOFF_SECONDS, LookSettings, LookWorker
 from shared.schemas.health import HealthResponse
 from shared.schemas.reaction import Expression, Reaction
+from shared.schemas.vision import Observation
 
 _SETTINGS = LookSettings(
     interval_seconds=1.0,
@@ -131,6 +132,31 @@ def test_without_camera_only_health_is_checked() -> None:
     worker.step()
     assert not board.online
     assert brain.sent == []
+
+
+def test_success_with_observation_makes_beebo_talk() -> None:
+    class RecordingTalker:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Observation, Reaction]] = []
+
+        def maybe_say(self, observation: Observation, reaction: Reaction) -> bool:
+            self.calls.append((observation, reaction))
+            return True
+
+    observation = Observation(description="A desk.", objects=["desk"], scene="indoor")
+    brain = FakeBrain(LookResult(LookStatus.OK, reaction=_HAPPY, observation=observation))
+    talker = RecordingTalker()
+    worker = LookWorker(
+        brain,
+        ReactionBoard(),
+        _SETTINGS,
+        lambda: FakeCamera(),
+        clock=FakeClock(),
+        talker=talker,  # type: ignore[arg-type]
+    )
+    worker.start_camera()
+    worker.step()
+    assert talker.calls == [(observation, _HAPPY)]
 
 
 def test_camera_that_fails_to_open_falls_back_to_health_checks() -> None:

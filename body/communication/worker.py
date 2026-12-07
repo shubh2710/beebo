@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from body.audio.talker import Talker
 from body.camera.capture import CameraError, FrameSource
 from body.camera.frames import FrameChangeDetector, encode_jpeg
 from body.communication.board import ReactionBoard
@@ -46,8 +47,10 @@ class LookWorker:
         settings: LookSettings,
         open_camera: Callable[[], FrameSource] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        talker: Talker | None = None,
     ) -> None:
         self._brain = brain
+        self._talker = talker
         self._open_camera = open_camera
         self._camera: FrameSource | None = None
         self._board = board
@@ -122,8 +125,10 @@ class LookWorker:
             self._failures = 0
             self._set_online(True)
             self._board.publish(result.reaction)
+            saw = result.observation.description if result.observation else "(nothing)"
             logger.info(
-                "reaction: %s (%s)",
+                "saw: %s | reaction: %s (%s)",
+                saw,
                 result.reaction.expression.value,
                 result.reaction.reason,
                 extra={
@@ -132,6 +137,8 @@ class LookWorker:
                     "processing_time_ms": result.processing_time_ms,
                 },
             )
+            if self._talker is not None and result.observation is not None:
+                self._talker.maybe_say(result.observation, result.reaction)
         elif result.status is LookStatus.BUSY:
             logger.debug("BRAIN busy; will look again later")
         elif result.status is LookStatus.OFFLINE:

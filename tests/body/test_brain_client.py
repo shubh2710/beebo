@@ -35,6 +35,8 @@ def test_analyze_success_returns_reaction() -> None:
     assert result.status is LookStatus.OK
     assert result.reaction is not None
     assert result.reaction.expression == Expression.CURIOUS
+    assert result.observation is not None
+    assert result.observation.description == "A desk."
     assert result.processing_time_ms == 900
 
 

@@ -13,6 +13,8 @@ import time
 from collections.abc import Callable
 
 from body.app import run_eyes, run_headless
+from body.audio.speaker import create_speaker
+from body.audio.talker import Talker
 from body.camera.capture import FrameSource, OpenCvCamera
 from body.communication.board import ReactionBoard
 from body.communication.brain_client import BrainClient
@@ -46,7 +48,10 @@ def main(argv: list[str] | None = None) -> int:
         board.set_online(True)
         logger.info("BRAIN is reachable", extra={"brain_version": health.version})
 
-    worker = LookWorker(brain, board, _look_settings(settings), _camera_opener(settings))
+    talker = _make_talker(settings)
+    worker = LookWorker(
+        brain, board, _look_settings(settings), _camera_opener(settings), talker=talker
+    )
     thread = threading.Thread(target=worker.run, args=(stop,), name="look-worker", daemon=True)
     thread.start()
 
@@ -57,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         stop.set()
         thread.join(_WORKER_JOIN_SECONDS)
+        if talker is not None:
+            talker.close()
         # A worker stuck opening the camera or in a long BRAIN request still uses the client;
         # the daemon thread ends with the process.
         if not thread.is_alive():
@@ -86,6 +93,16 @@ def _run_front(
         except Exception:
             logger.exception("could not open the eye display; continuing without it")
     run_headless(board, stop, deadline)
+
+
+def _make_talker(settings: BodySettings) -> Talker | None:
+    if not settings.speech_enabled:
+        logger.info("speech disabled")
+        return None
+    speaker = create_speaker(settings.speech_rate)
+    if speaker is None:
+        return None
+    return Talker(speaker, settings.speech_min_interval_seconds)
 
 
 def _camera_opener(settings: BodySettings) -> Callable[[], FrameSource] | None:

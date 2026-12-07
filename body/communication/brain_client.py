@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from shared.constants import API_V1_PREFIX
 from shared.schemas.health import HealthResponse
 from shared.schemas.reaction import Reaction
-from shared.schemas.vision import VisionAnalyzeResponse
+from shared.schemas.vision import Observation, VisionAnalyzeResponse
 
 _CONNECT_TIMEOUT_SECONDS = 5.0
 
@@ -32,6 +32,7 @@ class LookResult:
     reaction: Reaction | None = None
     error: str | None = None
     processing_time_ms: int = 0
+    observation: Observation | None = None
 
 
 class BrainClient:
@@ -82,6 +83,7 @@ class BrainClient:
             LookStatus.OK,
             reaction=body.reaction,
             processing_time_ms=body.processing_time_ms,
+            observation=body.observation,
         )
 
     def close(self) -> None:

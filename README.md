@@ -2,7 +2,7 @@
 
 A friendly, expressive robotic pet. BRAIN (laptop) understands camera images with a local AI model and decides how BEEBO feels; BODY (laptop or Raspberry Pi) looks through a webcam and shows animated eyes.
 
-**Status:** All milestones done (1.0.0). BODY captures webcam frames, BRAIN analyzes them with local Ollama (`gemma3:4b`), a rule-based personality picks an expression (neutral, happy, curious, surprised, sleepy, sad), and BODY animates it.
+**Status:** All milestones done (1.0.0). BODY captures webcam frames, BRAIN analyzes them with local Ollama (`gemma3:4b`), a rule-based personality picks an expression (neutral, happy, curious, surprised, sleepy, sad), and BODY animates it and says out loud what it sees. Every AI response is logged (console and `logs/ai_responses.jsonl`).
 
 ## Quick start (Windows PowerShell)
 ```powershell

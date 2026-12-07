@@ -59,5 +59,11 @@ The eye loop only reads the board (a lock around two fields), so opening the cam
 - BRAIN asks Ollama for a 2048-token context (`BEEBO_BRAIN_OLLAMA_NUM_CTX`) to lower RAM use.
 - The eye loop is frame-capped (`BEEBO_BODY_FPS`, default 30; 20 is enough on a Pi).
 
+## Decisions after 1.0.0: talking and AI response log
+- Speech uses the operating system's voice through a child process (PowerShell `System.Speech` on Windows; `espeak-ng`, `espeak` or `spd-say` on Linux). No new Python dependency, no cloud TTS, and speaking never blocks the eye loop or the look worker.
+- `body/audio/talker.py` decides what to say: a short reaction sound ("Hello!", "Hmm.", "Oh!") plus the model's description. It speaks at most once per interval, never repeats a sentence, and drops speech instead of queueing it when BEEBO is already talking.
+- Text reaches PowerShell through an environment variable, not the script, so model output cannot inject commands.
+- BRAIN logs each AI response on the console and to a rotating JSONL file (`brain/vision/ai_log.py`). The raw model reply is logged at DEBUG only.
+
 ## Milestones
 1 Foundation · 2 Local vision AI · 3 Webcam · 4 Animated eyes · 5 Personality · 6 Pi communication · 7 Optimization — all done.

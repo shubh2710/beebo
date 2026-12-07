@@ -14,6 +14,7 @@ from brain.api.robot import router as robot_router
 from brain.api.vision import router as vision_router
 from brain.config import get_settings
 from brain.personality.personality import Personality
+from brain.vision.ai_log import AiResponseLog
 from brain.vision.gate import InferenceGate
 from shared.constants import APP_VERSION, SERVICE_BRAIN
 from shared.logging_config import setup_logging
@@ -22,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     logger.info(
         "BEEBO BRAIN started",
@@ -33,6 +34,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         },
     )
     yield
+    app.state.ai_log.close()
     logger.info("BEEBO BRAIN stopped")
 
 
@@ -40,6 +42,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="BEEBO BRAIN", version=APP_VERSION, lifespan=lifespan)
     app.state.inference_gate = InferenceGate()
     app.state.personality = Personality()
+    app.state.ai_log = AiResponseLog(get_settings().ai_log_file)
     app.include_router(health_router)
     app.include_router(vision_router)
     app.include_router(robot_router)

@@ -18,6 +18,11 @@ git clone <repo> beebo && cd beebo
 bash scripts/setup.sh body
 source .venv/bin/activate
 ```
+For speech, install a voice and check the sound output (set it in the desktop sound menu or `raspi-config`):
+```bash
+sudo apt install espeak-ng
+espeak-ng "Hello, I am BEEBO"
+```
 Edit `.env`:
 ```
 BEEBO_BODY_BRAIN_HOST=192.168.1.50   # the laptop's LAN IP
@@ -44,5 +49,6 @@ The unit starts after the desktop session so Pygame can open the screen. For a P
 ## Troubleshooting
 - **Eyes stay sleepy**: BODY cannot reach BRAIN. Check the IP, the firewall rule, and that both machines are on the same network.
 - **"Could not open camera 0"**: run `v4l2-ctl --list-devices` (package `v4l-utils`) and set `BEEBO_BODY_CAMERA_INDEX`. The CSI Pi Camera Module is not supported through OpenCV here; use a USB webcam.
+- **No sound**: run `espeak-ng "test"` in a terminal first. As a service, the user in `beebo-body.service` must be able to use the sound device; otherwise set `BEEBO_BODY_SPEECH_ENABLED=false`.
 - **No screen over SSH**: set `BEEBO_BODY_DISPLAY_ENABLED=false`; expressions are logged instead.
 - **Slow on the Pi**: lower `BEEBO_BODY_FPS`, or raise `BEEBO_BODY_LOOK_INTERVAL_SECONDS`.

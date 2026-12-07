@@ -25,6 +25,10 @@ class BrainSettings(CommonSettings):
     ollama_num_ctx: int = Field(
         default=2048, ge=512, le=32768, validation_alias="BEEBO_BRAIN_OLLAMA_NUM_CTX"
     )
+    # JSONL record of every AI response. Empty string turns it off.
+    ai_log_file: str = Field(
+        default="logs/ai_responses.jsonl", validation_alias="BEEBO_BRAIN_AI_LOG_FILE"
+    )
     max_image_bytes: int = Field(
         default=5_000_000, gt=0, validation_alias="BEEBO_BRAIN_MAX_IMAGE_BYTES"
     )
