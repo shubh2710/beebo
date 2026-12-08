@@ -8,7 +8,11 @@ from fastapi.testclient import TestClient
 from brain.api.vision import get_vision_client
 from brain.config.settings import get_settings
 from brain.main import create_app
-from brain.vision.errors import ModelOutputError, OllamaTimeoutError, OllamaUnavailableError
+from brain.vision.errors import (
+    ModelOutputError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+)
 from shared.schemas.reaction import Expression
 from shared.schemas.vision import Observation, VisionAnalyzeResponse
 
@@ -123,20 +127,20 @@ def test_oversized_image_is_rejected(monkeypatch) -> None:
 
 
 def test_timeout_is_504() -> None:
-    stub = StubVision(error=OllamaTimeoutError("Ollama did not respond within 120 seconds."))
+    stub = StubVision(error=ProviderTimeoutError("Gemini did not respond within 30 seconds."))
     with TestClient(_app(stub)) as client:
         response = _post(client, _JPEG)
     assert response.status_code == 504
     assert response.json()["success"] is False
-    assert "120" in response.json()["error"]
+    assert "30" in response.json()["error"]
 
 
-def test_unreachable_ollama_is_503() -> None:
-    stub = StubVision(error=OllamaUnavailableError("Could not reach Ollama."))
+def test_unreachable_provider_is_503() -> None:
+    stub = StubVision(error=ProviderUnavailableError("Could not reach Gemini API."))
     with TestClient(_app(stub)) as client:
         response = _post(client, _JPEG)
     assert response.status_code == 503
-    assert response.json()["error"] == "Could not reach Ollama."
+    assert response.json()["error"] == "Could not reach Gemini API."
 
 
 def test_bad_model_output_is_502() -> None:

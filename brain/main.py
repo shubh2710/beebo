@@ -16,6 +16,7 @@ from brain.config import get_settings
 from brain.personality.personality import Personality
 from brain.vision.ai_log import AiResponseLog
 from brain.vision.gate import InferenceGate
+from brain.vision.tools import ToolRegistry
 from shared.constants import APP_VERSION, SERVICE_BRAIN
 from shared.logging_config import setup_logging
 
@@ -29,8 +30,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         "BEEBO BRAIN started",
         extra={
             "version": APP_VERSION,
-            "ollama_model": settings.ollama_model,
-            "ollama_url": settings.ollama_base_url,
+            "gemini_model": settings.gemini_model,
         },
     )
     yield
@@ -42,6 +42,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="BEEBO BRAIN", version=APP_VERSION, lifespan=lifespan)
     app.state.inference_gate = InferenceGate()
     app.state.personality = Personality()
+    app.state.tool_registry = ToolRegistry()
     app.state.ai_log = AiResponseLog(get_settings().ai_log_file)
     app.include_router(health_router)
     app.include_router(vision_router)

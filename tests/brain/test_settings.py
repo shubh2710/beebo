@@ -25,27 +25,26 @@ def test_invalid_port_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
         BrainSettings(_env_file=None)
 
 
-def test_ollama_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gemini_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in (
-        "BEEBO_BRAIN_OLLAMA_HOST",
-        "BEEBO_BRAIN_OLLAMA_PORT",
-        "BEEBO_BRAIN_OLLAMA_MODEL",
-        "BEEBO_BRAIN_OLLAMA_TIMEOUT_SECONDS",
+        "BEEBO_BRAIN_GEMINI_API_KEY",
+        "BEEBO_BRAIN_GEMINI_MODEL",
+        "BEEBO_BRAIN_GEMINI_TIMEOUT_SECONDS",
         "BEEBO_BRAIN_MAX_IMAGE_BYTES",
     ):
         monkeypatch.delenv(var, raising=False)
     settings = BrainSettings(_env_file=None)
-    assert settings.ollama_base_url == "http://127.0.0.1:11434"
-    assert settings.ollama_model == "gemma3:4b"
-    assert settings.ollama_timeout_seconds == 120.0
+    assert settings.gemini_api_key == ""
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
+    assert settings.gemini_timeout_seconds == 30.0
     assert settings.max_image_bytes == 5_000_000
 
 
-def test_ollama_timeout_and_blank_model_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BEEBO_BRAIN_OLLAMA_TIMEOUT_SECONDS", "0")
+def test_gemini_timeout_and_blank_model_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BEEBO_BRAIN_GEMINI_TIMEOUT_SECONDS", "0")
     with pytest.raises(ValidationError):
         BrainSettings(_env_file=None)
-    monkeypatch.setenv("BEEBO_BRAIN_OLLAMA_TIMEOUT_SECONDS", "30")
-    monkeypatch.setenv("BEEBO_BRAIN_OLLAMA_MODEL", "   ")
+    monkeypatch.setenv("BEEBO_BRAIN_GEMINI_TIMEOUT_SECONDS", "30")
+    monkeypatch.setenv("BEEBO_BRAIN_GEMINI_MODEL", "   ")
     with pytest.raises(ValidationError):
         BrainSettings(_env_file=None)

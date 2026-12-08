@@ -12,12 +12,12 @@ from fastapi.responses import JSONResponse
 from brain.config import get_settings
 from brain.personality.personality import Personality
 from brain.vision.ai_log import AiResponseLog
-from brain.vision.client import OllamaVisionClient
+from brain.vision.client import GeminiVisionClient, VisionClient
 from brain.vision.errors import (
     ImageRejectedError,
     ModelOutputError,
-    OllamaTimeoutError,
-    OllamaUnavailableError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
     VisionError,
 )
 from brain.vision.gate import InferenceGate
@@ -30,19 +30,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix=API_V1_PREFIX, tags=["vision"])
 
 _ERROR_STATUS: dict[type[VisionError], int] = {
-    OllamaTimeoutError: 504,
-    OllamaUnavailableError: 503,
+    ProviderTimeoutError: 504,
+    ProviderUnavailableError: 503,
     ModelOutputError: 502,
 }
 
 
-def get_vision_client() -> OllamaVisionClient:
+def get_vision_client(request: Request) -> VisionClient:
     settings = get_settings()
-    return OllamaVisionClient(
-        base_url=settings.ollama_base_url,
-        model=settings.ollama_model,
-        timeout_seconds=settings.ollama_timeout_seconds,
-        num_ctx=settings.ollama_num_ctx,
+    tools = request.app.state.tool_registry.list_tools()
+    return GeminiVisionClient(
+        api_key=settings.gemini_api_key,
+        model=settings.gemini_model,
+        timeout_seconds=settings.gemini_timeout_seconds,
+        tools=tools,
     )
 
 
@@ -62,9 +63,9 @@ def get_vision_client() -> OllamaVisionClient:
 async def analyze_image(
     request: Request,
     image: Annotated[UploadFile, File(description="One JPEG or PNG frame.")],
-    client: Annotated[OllamaVisionClient, Depends(get_vision_client)],
+    client: Annotated[VisionClient, Depends(get_vision_client)],
 ) -> JSONResponse:
-    """Analyze one image with the local Ollama model. Only one call runs at a time."""
+    """Analyze one image with the Gemini vision model. Only one call runs at a time."""
 
     settings = get_settings()
     gate: InferenceGate = request.app.state.inference_gate
@@ -112,7 +113,7 @@ async def analyze_image(
                 "expression": reaction.expression.value,
             },
         )
-        ai_log.record(settings.ollama_model, observation, reaction, elapsed)
+        ai_log.record(settings.gemini_model, observation, reaction, elapsed)
         body = VisionAnalyzeResponse(
             success=True,
             observation=observation,

@@ -10,20 +10,12 @@ class BrainSettings(CommonSettings):
 
     host: str = Field(default="127.0.0.1", validation_alias="BEEBO_BRAIN_HOST")
     port: int = Field(default=8000, ge=1, le=65535, validation_alias="BEEBO_BRAIN_PORT")
-    ollama_host: str = Field(default="127.0.0.1", validation_alias="BEEBO_BRAIN_OLLAMA_HOST")
-    ollama_port: int = Field(
-        default=11434, ge=1, le=65535, validation_alias="BEEBO_BRAIN_OLLAMA_PORT"
+    gemini_api_key: str = Field(default="", validation_alias="BEEBO_BRAIN_GEMINI_API_KEY")
+    gemini_model: str = Field(
+        default="gemini-3.5-flash-lite", min_length=1, validation_alias="BEEBO_BRAIN_GEMINI_MODEL"
     )
-    ollama_model: str = Field(
-        default="gemma3:4b", min_length=1, validation_alias="BEEBO_BRAIN_OLLAMA_MODEL"
-    )
-    ollama_timeout_seconds: float = Field(
-        default=120.0, gt=0, le=600, validation_alias="BEEBO_BRAIN_OLLAMA_TIMEOUT_SECONDS"
-    )
-    # One image (~256 tokens), the prompt and a 256-token reply fit easily; a smaller
-    # context than Ollama's default keeps RAM use down on a 16 GB laptop.
-    ollama_num_ctx: int = Field(
-        default=2048, ge=512, le=32768, validation_alias="BEEBO_BRAIN_OLLAMA_NUM_CTX"
+    gemini_timeout_seconds: float = Field(
+        default=30.0, gt=0, le=300, validation_alias="BEEBO_BRAIN_GEMINI_TIMEOUT_SECONDS"
     )
     # JSONL record of every AI response. Empty string turns it off.
     ai_log_file: str = Field(
@@ -33,17 +25,13 @@ class BrainSettings(CommonSettings):
         default=5_000_000, gt=0, validation_alias="BEEBO_BRAIN_MAX_IMAGE_BYTES"
     )
 
-    @field_validator("ollama_model")
+    @field_validator("gemini_model")
     @classmethod
     def strip_model_name(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("model name must not be blank")
         return cleaned
-
-    @property
-    def ollama_base_url(self) -> str:
-        return f"http://{self.ollama_host}:{self.ollama_port}"
 
 
 @lru_cache

@@ -1,97 +1,105 @@
-"""Local Ollama client. Talks only to the configured host; there is no cloud fallback."""
+"""Gemini vision client using google-genai. Structured for future tool calling."""
 
 from __future__ import annotations
 
-import base64
-import json
+import asyncio
 import logging
+from collections.abc import Sequence
+from typing import Any, Protocol
 
-import httpx
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types
 
-from brain.vision.errors import ModelOutputError, OllamaTimeoutError, OllamaUnavailableError
+from brain.vision.errors import (
+    ModelOutputError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+)
 from brain.vision.parsing import parse_model_content
-from brain.vision.prompt import ANALYZE_PROMPT, KEEP_ALIVE, MAX_OUTPUT_TOKENS, OBSERVATION_FORMAT
+from brain.vision.prompt import ANALYZE_PROMPT, MAX_OUTPUT_TOKENS
+from brain.vision.tools import ToolCallable
 from shared.schemas.vision import Observation
 
 logger = logging.getLogger(__name__)
 
+_PNG_PREFIX = b"\x89PNG\r\n\x1a\n"
 _ERROR_LIMIT = 300
 
 
-class OllamaVisionClient:
-    """POST /api/chat with one image and parse the structured observation."""
+class VisionClient(Protocol):
+    async def analyze(self, image_bytes: bytes) -> Observation: ...
+
+
+class GeminiVisionClient:
+    """Calls Gemini generate_content with one image and parses the structured Observation."""
 
     def __init__(
         self,
-        base_url: str,
+        api_key: str,
         model: str,
         timeout_seconds: float,
-        num_ctx: int | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
+        tools: Sequence[ToolCallable] | None = None,
+        sdk_client: Any | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key.strip()
         self._model = model
         self._timeout_seconds = timeout_seconds
-        self._num_ctx = num_ctx
-        self._transport = transport
+        self._tools = list(tools) if tools else []
+        self._sdk_client = sdk_client
+
+    def _client(self) -> Any:
+        if self._sdk_client is not None:
+            return self._sdk_client
+        if not self._api_key:
+            raise ProviderUnavailableError(
+                "BEEBO_BRAIN_GEMINI_API_KEY is not set. Add it to .env and restart BRAIN."
+            )
+        self._sdk_client = genai.Client(api_key=self._api_key)
+        return self._sdk_client
 
     async def analyze(self, image_bytes: bytes) -> Observation:
-        options: dict[str, object] = {"temperature": 0.2, "num_predict": MAX_OUTPUT_TOKENS}
-        if self._num_ctx is not None:
-            options["num_ctx"] = self._num_ctx
-        payload = {
-            "model": self._model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": ANALYZE_PROMPT,
-                    "images": [base64.b64encode(image_bytes).decode("ascii")],
-                }
-            ],
-            "stream": False,
-            "format": OBSERVATION_FORMAT,
-            "keep_alive": KEEP_ALIVE,
-            "options": options,
+        client = self._client()
+        mime_type = "image/png" if image_bytes.startswith(_PNG_PREFIX) else "image/jpeg"
+        config_kwargs: dict[str, Any] = {
+            "temperature": 0.2,
+            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "response_mime_type": "application/json",
+            "response_schema": Observation,
         }
-        timeout = httpx.Timeout(self._timeout_seconds)
-        try:
-            async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as http:
-                response = await http.post(f"{self._base_url}/api/chat", json=payload)
-        except httpx.TimeoutException as exc:
-            raise OllamaTimeoutError(
-                f"Ollama did not respond within {self._timeout_seconds:g} seconds."
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise OllamaUnavailableError(
-                "Could not reach Ollama. Start it and check "
-                "BEEBO_BRAIN_OLLAMA_HOST and BEEBO_BRAIN_OLLAMA_PORT."
-            ) from exc
+        if self._tools:
+            config_kwargs["tools"] = self._tools
 
-        if response.status_code != 200:
-            raise OllamaUnavailableError(self._http_error(response))
+        config = types.GenerateContentConfig(**config_kwargs)
+        contents = [
+            ANALYZE_PROMPT,
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+        ]
 
         try:
-            body = response.json()
-            content = body["message"]["content"]
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-            raise ModelOutputError("Ollama returned an unexpected response.") from exc
+            response = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model=self._model,
+                    contents=contents,
+                    config=config,
+                ),
+                timeout=self._timeout_seconds,
+            )
+        except TimeoutError as exc:
+            raise ProviderTimeoutError(
+                f"Gemini did not respond within {self._timeout_seconds:g} seconds."
+            ) from exc
+        except genai_errors.APIError as exc:
+            detail = (exc.message or str(exc)).strip()[:_ERROR_LIMIT]
+            raise ProviderUnavailableError(f"Gemini API error: {detail}") from exc
+        except Exception as exc:
+            if isinstance(exc, (ProviderUnavailableError, ProviderTimeoutError, ModelOutputError)):
+                raise
+            raise ProviderUnavailableError(
+                "Could not reach Gemini API. Check network connectivity and "
+                "BEEBO_BRAIN_GEMINI_API_KEY."
+            ) from exc
+
+        content = getattr(response, "text", None)
         logger.debug("model raw response: %s", content)
         return parse_model_content(content)
-
-    def _http_error(self, response: httpx.Response) -> str:
-        detail = _error_detail(response)
-        if response.status_code == 404:
-            return f"{detail} Pull the model with: ollama pull {self._model}"
-        return detail
-
-
-def _error_detail(response: httpx.Response) -> str:
-    message: object
-    try:
-        payload = response.json()
-        message = payload.get("error") if isinstance(payload, dict) else None
-    except ValueError:
-        message = None
-    if not isinstance(message, str) or not message.strip():
-        message = f"Ollama returned HTTP {response.status_code}."
-    return message.strip()[:_ERROR_LIMIT]

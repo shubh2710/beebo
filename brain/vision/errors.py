@@ -1,4 +1,4 @@
-"""Errors raised while checking an image or calling the local vision model."""
+"""Errors raised while checking an image or calling the vision model."""
 
 
 class VisionError(Exception):
@@ -17,13 +17,13 @@ class ImageRejectedError(VisionError):
         super().__init__(message)
 
 
-class OllamaUnavailableError(VisionError):
-    """Ollama could not be reached, or the configured model is not available."""
+class ProviderUnavailableError(VisionError):
+    """The vision provider could not be reached, or API credentials/model are invalid."""
 
 
-class OllamaTimeoutError(VisionError):
-    """Ollama did not finish within the configured timeout."""
+class ProviderTimeoutError(VisionError):
+    """The vision provider did not finish within the configured timeout."""
 
 
 class ModelOutputError(VisionError):
-    """Ollama responded, but the body was not a valid observation."""
+    """The vision provider responded, but the body was not a valid observation."""
