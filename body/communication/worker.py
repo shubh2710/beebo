@@ -60,6 +60,12 @@ class LookWorker:
         self._last_sent: float | None = None
         self._failures = 0
         self._reported_offline = False
+        self._jpeg_lock = threading.Lock()
+        self._latest_jpeg: bytes | None = None
+
+    def latest_jpeg(self) -> bytes | None:
+        with self._jpeg_lock:
+            return self._latest_jpeg
 
     def run(self, stop: threading.Event) -> None:
         self.start_camera()
@@ -114,6 +120,8 @@ class LookWorker:
             return
 
         jpeg = encode_jpeg(frame, self._settings.upload_max_width, self._settings.jpeg_quality)
+        with self._jpeg_lock:
+            self._latest_jpeg = jpeg
         result = self._brain.analyze(jpeg)
         self._handle(result)
         if result.status is LookStatus.OK:

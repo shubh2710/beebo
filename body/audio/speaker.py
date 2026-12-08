@@ -1,14 +1,15 @@
-"""Text-to-speech through the operating system's own voice. No extra Python packages.
+"""Text-to-speech through the operating system's own voice (female, childish, English + Hindi).
 
-Windows: System.Speech through PowerShell. Linux / Raspberry Pi OS: espeak-ng, espeak or
-spd-say (install with: sudo apt install espeak-ng). Speech runs in a child process, so
-saying something never blocks the caller.
+Windows: System.Speech through PowerShell (SSML with higher pitch + female/child hint).
+Linux / Raspberry Pi OS: espeak-ng, espeak or spd-say (sudo apt install espeak-ng).
+Speech runs in a child process, so saying something never blocks the eye loop.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,11 @@ Backend = Callable[[str, int], tuple[list[str], dict[str, str]]]
 _TEXT_VAR = "BEEBO_SAY_TEXT"
 _WORDS_PER_MINUTE = 175
 _WPM_PER_STEP = 15
+_DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+
+
+def is_hindi(text: str) -> bool:
+    return bool(_DEVANAGARI.search(text))
 
 
 class Speaker(Protocol):
@@ -33,13 +39,29 @@ class Speaker(Protocol):
 
 def _windows(exe: str) -> Backend:
     def build(text: str, rate: int) -> tuple[list[str], dict[str, str]]:
-        # The text travels in an environment variable, never inside the script, so
-        # quotes or other characters in it cannot change what PowerShell runs.
+        # Text travels in an environment variable and is XML-escaped inside PowerShell,
+        # so quotes or characters in model output cannot inject commands or break SSML.
+        lang = "hi-IN" if is_hindi(text) else "en-US"
+        voice_select = (
+            "$hi = $s.GetInstalledVoices() | "
+            "Where-Object { $_.VoiceInfo.Culture.Name -like 'hi*' } "
+            "| Select-Object -First 1; "
+            "if ($hi) { $s.SelectVoice($hi.VoiceInfo.Name) } "
+            "else { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female, "
+            "[System.Speech.Synthesis.VoiceAge]::Child) }"
+            if is_hindi(text)
+            else "$s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female, "
+            "[System.Speech.Synthesis.VoiceAge]::Child)"
+        )
         script = (
             "Add-Type -AssemblyName System.Speech; "
             "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
             f"$s.Rate = {rate}; "
-            f"$s.Speak($env:{_TEXT_VAR})"
+            f"{voice_select}; "
+            f"$t = [System.Security.SecurityElement]::Escape($env:{_TEXT_VAR}); "
+            f'$ssml = "<speak version=\'1.0\' xml:lang=\'{lang}\'>'
+            '<prosody pitch=\'+25%\'>" + $t + "</prosody></speak>"; '
+            "$s.SpeakSsml($ssml)"
         )
         return [exe, "-NoProfile", "-NonInteractive", "-Command", script], {_TEXT_VAR: text}
 
@@ -49,15 +71,20 @@ def _windows(exe: str) -> Backend:
 def _espeak(exe: str) -> Backend:
     def build(text: str, rate: int) -> tuple[list[str], dict[str, str]]:
         wpm = _WORDS_PER_MINUTE + rate * _WPM_PER_STEP
-        return [exe, "-s", str(wpm), "--", text], {}
+        voice = "hi+f4" if is_hindi(text) else "en+f4"
+        return [exe, "-v", voice, "-p", "78", "-s", str(wpm), "--", text], {}
 
     return build
 
 
 def _spd_say(exe: str) -> Backend:
     def build(text: str, rate: int) -> tuple[list[str], dict[str, str]]:
-        # -w waits until the speech has finished, so the process lives as long as it talks.
-        return [exe, "-w", "-r", str(rate * 10), "--", text], {}
+        lang = "hi" if is_hindi(text) else "en"
+        cmd = [
+            exe, "-w", "-t", "child_female", "-l", lang,
+            "-p", "40", "-r", str(rate * 10), "--", text,
+        ]
+        return cmd, {}
 
     return build
 

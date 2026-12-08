@@ -44,6 +44,11 @@ class BodySettings(CommonSettings):
     speech_min_interval_seconds: float = Field(
         default=10.0, ge=0, le=3600, validation_alias="BEEBO_BODY_SPEECH_MIN_INTERVAL_SECONDS"
     )
+    listen_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_LISTEN_ENABLED")
+    wake_word: str = Field(default="beebo", min_length=1, validation_alias="BEEBO_BODY_WAKE_WORD")
+    listen_language: str = Field(
+        default="en-IN", min_length=2, validation_alias="BEEBO_BODY_LISTEN_LANGUAGE"
+    )
 
     display_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_DISPLAY_ENABLED")
     fullscreen: bool = Field(default=False, validation_alias="BEEBO_BODY_FULLSCREEN")

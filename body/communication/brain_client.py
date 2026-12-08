@@ -9,6 +9,7 @@ import httpx
 from pydantic import ValidationError
 
 from shared.constants import API_V1_PREFIX
+from shared.schemas.chat import ChatResponse
 from shared.schemas.health import HealthResponse
 from shared.schemas.reaction import Reaction
 from shared.schemas.vision import Observation, VisionAnalyzeResponse
@@ -33,6 +34,16 @@ class LookResult:
     error: str | None = None
     processing_time_ms: int = 0
     observation: Observation | None = None
+
+
+@dataclass(frozen=True)
+class ChatResult:
+    status: LookStatus
+    reply: str | None = None
+    reaction: Reaction | None = None
+    observation: Observation | None = None
+    error: str | None = None
+    processing_time_ms: int = 0
 
 
 class BrainClient:
@@ -84,6 +95,41 @@ class BrainClient:
             reaction=body.reaction,
             processing_time_ms=body.processing_time_ms,
             observation=body.observation,
+        )
+
+    def chat(self, text: str, jpeg: bytes | None = None) -> ChatResult:
+        files = {"image": ("frame.jpg", jpeg, "image/jpeg")} if jpeg else None
+        try:
+            response = self._http.post(
+                f"{API_V1_PREFIX}/chat",
+                data={"text": text},
+                files=files,
+            )
+        except httpx.TimeoutException:
+            return ChatResult(LookStatus.FAILED, error="BRAIN did not answer in time.")
+        except httpx.HTTPError as exc:
+            return ChatResult(LookStatus.OFFLINE, error=f"Could not reach BRAIN: {exc}")
+
+        if response.status_code == 429:
+            return ChatResult(LookStatus.BUSY, error="BRAIN is busy.")
+        try:
+            body = ChatResponse.model_validate(response.json())
+        except (ValueError, ValidationError):
+            return ChatResult(
+                LookStatus.FAILED, error=f"BRAIN returned HTTP {response.status_code}."
+            )
+        if not body.success or not body.reply:
+            return ChatResult(
+                LookStatus.FAILED,
+                error=body.error or f"BRAIN returned HTTP {response.status_code}.",
+                processing_time_ms=body.processing_time_ms,
+            )
+        return ChatResult(
+            LookStatus.OK,
+            reply=body.reply,
+            reaction=body.reaction,
+            observation=body.observation,
+            processing_time_ms=body.processing_time_ms,
         )
 
     def close(self) -> None:

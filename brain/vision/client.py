@@ -1,8 +1,9 @@
-"""Gemini vision client using google-genai. Structured for future tool calling."""
+"""Gemini vision & chat client using google-genai. Structured for future tool calling."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -10,14 +11,22 @@ from typing import Any, Protocol
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from pydantic import BaseModel, Field
 
+from brain.personality.memory import ChatExchange
 from brain.vision.errors import (
     ModelOutputError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
 from brain.vision.parsing import parse_model_content
-from brain.vision.prompt import ANALYZE_PROMPT, MAX_OUTPUT_TOKENS
+from brain.vision.prompt import (
+    ANALYZE_PROMPT,
+    CHAT_SYSTEM_PROMPT,
+    MAX_OUTPUT_TOKENS,
+    MAX_SUMMARY_TOKENS,
+    SUMMARY_PROMPT,
+)
 from brain.vision.tools import ToolCallable
 from shared.schemas.vision import Observation
 
@@ -27,12 +36,30 @@ _PNG_PREFIX = b"\x89PNG\r\n\x1a\n"
 _ERROR_LIMIT = 300
 
 
+class ChatModelOutput(BaseModel):
+    """Structured JSON returned by Gemini for a chat turn."""
+
+    reply: str = Field(min_length=1, max_length=240)
+    description: str = Field(default="", max_length=240)
+    objects: list[str] = Field(default_factory=list, max_length=15)
+    scene: str = Field(default="unknown", max_length=40)
+
+
 class VisionClient(Protocol):
     async def analyze(self, image_bytes: bytes) -> Observation: ...
 
+    async def chat(
+        self,
+        user_text: str,
+        memory_context: str,
+        image_bytes: bytes | None = None,
+    ) -> ChatModelOutput: ...
+
+    async def summarize(self, existing_summary: str, dropped: list[ChatExchange]) -> str: ...
+
 
 class GeminiVisionClient:
-    """Calls Gemini generate_content with one image and parses the structured Observation."""
+    """Calls Gemini generate_content for vision analysis, chat, and compact memory summaries."""
 
     def __init__(
         self,
@@ -58,24 +85,8 @@ class GeminiVisionClient:
         self._sdk_client = genai.Client(api_key=self._api_key)
         return self._sdk_client
 
-    async def analyze(self, image_bytes: bytes) -> Observation:
+    async def _generate(self, contents: list[Any], config: types.GenerateContentConfig) -> str:
         client = self._client()
-        mime_type = "image/png" if image_bytes.startswith(_PNG_PREFIX) else "image/jpeg"
-        config_kwargs: dict[str, Any] = {
-            "temperature": 0.2,
-            "max_output_tokens": MAX_OUTPUT_TOKENS,
-            "response_mime_type": "application/json",
-            "response_schema": Observation,
-        }
-        if self._tools:
-            config_kwargs["tools"] = self._tools
-
-        config = types.GenerateContentConfig(**config_kwargs)
-        contents = [
-            ANALYZE_PROMPT,
-            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-        ]
-
         try:
             response = await asyncio.wait_for(
                 client.aio.models.generate_content(
@@ -102,4 +113,70 @@ class GeminiVisionClient:
 
         content = getattr(response, "text", None)
         logger.debug("model raw response: %s", content)
-        return parse_model_content(content)
+        if not isinstance(content, str) or not content.strip():
+            raise ModelOutputError("Gemini returned an empty response.")
+        return content
+
+    async def analyze(self, image_bytes: bytes) -> Observation:
+        mime_type = "image/png" if image_bytes.startswith(_PNG_PREFIX) else "image/jpeg"
+        config_kwargs: dict[str, Any] = {
+            "temperature": 0.3,
+            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "response_mime_type": "application/json",
+            "response_schema": Observation,
+        }
+        if self._tools:
+            config_kwargs["tools"] = self._tools
+
+        contents: list[Any] = [
+            ANALYZE_PROMPT,
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+        ]
+        raw = await self._generate(contents, types.GenerateContentConfig(**config_kwargs))
+        return parse_model_content(raw)
+
+    async def chat(
+        self,
+        user_text: str,
+        memory_context: str,
+        image_bytes: bytes | None = None,
+    ) -> ChatModelOutput:
+        config_kwargs: dict[str, Any] = {
+            "temperature": 0.5,
+            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "response_mime_type": "application/json",
+            "response_schema": ChatModelOutput,
+        }
+        if self._tools:
+            config_kwargs["tools"] = self._tools
+
+        prompt_parts = [CHAT_SYSTEM_PROMPT]
+        if memory_context:
+            prompt_parts.append(memory_context)
+        prompt_parts.append(f"User: {user_text.strip()}")
+
+        contents: list[Any] = ["\n\n".join(prompt_parts)]
+        if image_bytes:
+            mime_type = "image/png" if image_bytes.startswith(_PNG_PREFIX) else "image/jpeg"
+            contents.append(types.Part.from_bytes(data=image_bytes, mime_type=mime_type))
+
+        raw = await self._generate(contents, types.GenerateContentConfig(**config_kwargs))
+        try:
+            payload = json.loads(raw)
+            return ChatModelOutput.model_validate(payload)
+        except Exception as exc:
+            raise ModelOutputError("Gemini returned invalid chat JSON.") from exc
+
+    async def summarize(self, existing_summary: str, dropped: list[ChatExchange]) -> str:
+        lines = []
+        for ex in dropped:
+            seen = f" [saw: {ex.image_note}]" if ex.image_note else ""
+            lines.append(f"U: {ex.user}{seen} | B: {ex.beebo}")
+        prompt = f"{SUMMARY_PROMPT}\nOld memory: {existing_summary or 'none'}\nNew:\n" + "\n".join(
+            lines
+        )
+        config = types.GenerateContentConfig(
+            temperature=0.2,
+            max_output_tokens=MAX_SUMMARY_TOKENS,
+        )
+        return (await self._generate([prompt], config)).strip()

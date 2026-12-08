@@ -13,7 +13,8 @@ import time
 from collections.abc import Callable
 
 from body.app import run_eyes, run_headless
-from body.audio.speaker import create_speaker
+from body.audio.listener import VoiceListener
+from body.audio.speaker import Speaker, create_speaker
 from body.audio.talker import Talker
 from body.camera.capture import FrameSource, OpenCvCamera
 from body.communication.board import ReactionBoard
@@ -48,12 +49,28 @@ def main(argv: list[str] | None = None) -> int:
         board.set_online(True)
         logger.info("BRAIN is reachable", extra={"brain_version": health.version})
 
-    talker = _make_talker(settings)
+    speaker = _make_speaker(settings)
+    talker = Talker(speaker, settings.speech_min_interval_seconds) if speaker is not None else None
     worker = LookWorker(
         brain, board, _look_settings(settings), _camera_opener(settings), talker=talker
     )
     thread = threading.Thread(target=worker.run, args=(stop,), name="look-worker", daemon=True)
     thread.start()
+
+    voice_thread: threading.Thread | None = None
+    if settings.listen_enabled:
+        listener = VoiceListener(
+            brain=brain,
+            board=board,
+            speaker=speaker,
+            get_latest_jpeg=worker.latest_jpeg,
+            wake_word=settings.wake_word,
+            language=settings.listen_language,
+        )
+        voice_thread = threading.Thread(
+            target=listener.run, args=(stop,), name="voice-listener", daemon=True
+        )
+        voice_thread.start()
 
     try:
         _run_front(settings, board, stop, deadline)
@@ -62,6 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         stop.set()
         thread.join(_WORKER_JOIN_SECONDS)
+        if voice_thread is not None:
+            voice_thread.join(_WORKER_JOIN_SECONDS)
         if talker is not None:
             talker.close()
         # A worker stuck opening the camera or in a long BRAIN request still uses the client;
@@ -95,14 +114,11 @@ def _run_front(
     run_headless(board, stop, deadline)
 
 
-def _make_talker(settings: BodySettings) -> Talker | None:
+def _make_speaker(settings: BodySettings) -> Speaker | None:
     if not settings.speech_enabled:
         logger.info("speech disabled")
         return None
-    speaker = create_speaker(settings.speech_rate)
-    if speaker is None:
-        return None
-    return Talker(speaker, settings.speech_min_interval_seconds)
+    return create_speaker(settings.speech_rate)
 
 
 def _camera_opener(settings: BodySettings) -> Callable[[], FrameSource] | None:

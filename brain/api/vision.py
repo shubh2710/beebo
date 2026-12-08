@@ -98,6 +98,7 @@ async def analyze_image(
 
         elapsed = _elapsed_ms(started)
         reaction = personality.react(observation)
+        request.app.state.memory.record_vision_note(observation.description)
         logger.info(
             "AI response: %s | objects: %s | scene: %s | reaction: %s (%s) | %d ms",
             observation.description,

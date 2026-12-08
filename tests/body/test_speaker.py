@@ -26,14 +26,29 @@ def test_linux_prefers_espeak_ng_and_maps_rate() -> None:
     backend = pick_backend("linux", _which("espeak", "espeak-ng", "spd-say"))
     assert backend is not None
     command, env = backend("hello", 2)
-    assert command == ["/bin/espeak-ng", "-s", "205", "--", "hello"]
+    assert command == ["/bin/espeak-ng", "-v", "en+f4", "-p", "78", "-s", "205", "--", "hello"]
     assert env == {}
+    hi_command, _ = backend("नमस्ते", 0)
+    assert hi_command[:3] == ["/bin/espeak-ng", "-v", "hi+f4"]
 
 
 def test_linux_falls_back_to_spd_say() -> None:
     backend = pick_backend("linux", _which("spd-say"))
     assert backend is not None
-    assert backend("hello", 1)[0] == ["/bin/spd-say", "-w", "-r", "10", "--", "hello"]
+    assert backend("hello", 1)[0] == [
+        "/bin/spd-say",
+        "-w",
+        "-t",
+        "child_female",
+        "-l",
+        "en",
+        "-p",
+        "40",
+        "-r",
+        "10",
+        "--",
+        "hello",
+    ]
 
 
 def test_no_voice_available() -> None:

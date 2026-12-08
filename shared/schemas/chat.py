@@ -1,0 +1,39 @@
+"""Chat contract for POST /api/v1/chat (voice/text + optional camera frame)."""
+
+from typing import Literal, Self
+
+from pydantic import BaseModel, Field, model_validator
+
+from shared.schemas.reaction import Reaction
+from shared.schemas.vision import Observation
+
+
+class ChatTurn(BaseModel):
+    """One compact turn stored in BEEBO's short-term conversation memory."""
+
+    role: Literal["user", "beebo"]
+    text: str = Field(min_length=1, max_length=240)
+    image_note: str | None = Field(default=None, max_length=160)
+
+
+class ChatResponse(BaseModel):
+    """Body of POST /api/v1/chat, for both success and failure."""
+
+    success: bool
+    reply: str | None = None
+    observation: Observation | None = None
+    reaction: Reaction | None = None
+    processing_time_ms: int = Field(ge=0)
+    error: str | None = None
+
+    @model_validator(mode="after")
+    def success_matches_payload(self) -> Self:
+        if self.success and not (self.reply and self.reply.strip()):
+            raise ValueError("successful chat requires a reply")
+        if self.success and self.error:
+            raise ValueError("successful chat cannot include an error")
+        if not self.success and self.reply is not None:
+            raise ValueError("failed chat cannot include a reply")
+        if not self.success and not (self.error and self.error.strip()):
+            raise ValueError("failed chat requires an error")
+        return self
