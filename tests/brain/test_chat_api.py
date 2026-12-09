@@ -100,3 +100,28 @@ def test_chat_with_image_returns_reply_and_updates_memory() -> None:
     assert r2.status_code == 200
     # Second call receives the first turn + image explanation in memory_context.
     assert "A cute cup on a desk." in stub.memory_seen[-1]
+
+
+def test_chat_parses_emotion_tag_and_strips_emojis() -> None:
+    class EmotionalStub(StubChatVision):
+        async def chat_turn(
+            self,
+            user_text: str,
+            memory_context: str,
+            skills: SkillSet,
+            can_capture: bool,
+            can_run_command: bool = False,
+            tool_result: str | None = None,
+        ) -> TurnResult:
+            return TurnResult(reply="[SURPRISED] अरे वाह! 🎉 तुमने कमाल कर दिया! 😊")
+
+    app = create_app()
+    app.dependency_overrides[get_vision_client] = lambda: EmotionalStub()
+    with TestClient(app) as client:
+        resp = client.post("/api/v1/chat", data={"text": "नमस्ते बीबो"})
+
+    assert resp.status_code == 200
+    body = ChatResponse.model_validate(resp.json())
+    assert body.reply == "अरे वाह! तुमने कमाल कर दिया!"
+    assert body.reaction is not None
+    assert body.reaction.expression.value == "surprised"

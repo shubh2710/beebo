@@ -99,3 +99,34 @@ def test_speaker_gives_up_when_the_program_cannot_start(monkeypatch: pytest.Monk
     assert not speaker.say("hello")
     assert not speaker.say("again")
     assert isinstance(subprocess.DEVNULL, int)
+
+
+def test_clean_for_speech_strips_emojis_and_markdown() -> None:
+    from body.audio.speaker import clean_for_speech
+
+    assert clean_for_speech("Hello! 😊🎉 **Beebo** here 🤖") == "Hello! Beebo here"
+    assert clean_for_speech("नमस्ते दोस्त! ❤️✨") == "नमस्ते दोस्त!"
+    assert clean_for_speech("😊🎉") == ""
+
+
+def test_hindi_text_routes_to_hindi_speaker() -> None:
+    class FakeHindiSpeaker:
+        speaking = False
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def say(self, text: str, lang: str = "hi") -> bool:
+            self.calls.append((text, lang))
+            return True
+
+        def close(self) -> None:
+            pass
+
+    hindi = FakeHindiSpeaker()
+    speaker = SystemSpeaker(
+        lambda text, _rate: (["say", text], {}),
+        hindi_speaker=hindi,  # type: ignore[arg-type]
+    )
+    assert speaker.say("नमस्ते! 😊") is True
+    assert hindi.calls == [("नमस्ते!", "hi")]

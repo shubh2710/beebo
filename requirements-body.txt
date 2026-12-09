@@ -8,3 +8,5 @@ pygame-ce>=2.5,<3.0
 # Voice listening: microphone capture (sounddevice) and speech-to-text (SpeechRecognition).
 sounddevice>=0.4.6,<1.0
 SpeechRecognition>=3.10,<4.0
+# Natural Hindi text-to-speech playback via pygame.mixer.
+gTTS>=2.5,<3.0

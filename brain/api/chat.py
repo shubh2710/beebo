@@ -11,6 +11,7 @@ Flow:
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Annotated
 
@@ -43,6 +44,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix=API_V1_PREFIX, tags=["chat"])
 
 _FALLBACK_REPLY = "Hmm, I am not sure. Can you ask again?"
+_EMOTION_TAG = re.compile(
+    r"^\s*\[(happy|curious|surprised|sleepy|sad|neutral)\]\s*", re.IGNORECASE
+)
+_EMOJI_AND_MARKUP = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0000FE00-\U0000FE0F"
+    "\U0000200D"
+    "\U0001F1E0-\U0001F1FF"
+    r"*_`#~"
+    "]+",
+    flags=re.UNICODE,
+)
 _ERROR_STATUS: dict[type[VisionError], int] = {
     ProviderTimeoutError: 504,
     ProviderUnavailableError: 503,
@@ -144,12 +159,25 @@ async def _answer_text(
         )
         return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
 
-    reply = (turn.reply or _FALLBACK_REPLY).strip()
+    raw_reply = (turn.reply or _FALLBACK_REPLY).strip()
+    expression, reply = _parse_emotion_reply(raw_reply)
+    reaction = Reaction(expression=expression, reason="Chatting interactively.")
     memory.record_exchange(user_text=user_text, beebo_reply=reply)
     await memory.compact_if_needed(summarizer=client.summarize)
-    logger.info("[CHAT] U=%r | B=%r | %d ms", user_text, reply, elapsed)
+    logger.info(
+        "[CHAT] U=%r | B=%r | emotion=%s | %d ms",
+        user_text,
+        reply,
+        expression.value,
+        elapsed,
+    )
 
-    body = ChatResponse(success=True, reply=reply, processing_time_ms=elapsed)
+    body = ChatResponse(
+        success=True,
+        reply=reply,
+        reaction=reaction,
+        processing_time_ms=elapsed,
+    )
     return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
 
 
@@ -173,7 +201,8 @@ async def _answer_with_photo(
         capabilities=skills.capabilities_summary(),
     )
     elapsed = _elapsed_ms(started)
-    reply = output.reply.strip()
+    _parsed_expr, reply = _parse_emotion_reply(output.reply.strip())
+    llm_expr = _to_expression(output.emotion)
 
     observation: Observation | None = None
     if output.description.strip():
@@ -183,9 +212,13 @@ async def _answer_with_photo(
             scene=output.scene.strip() or "unknown",
         )
         reaction = personality.react(observation)
+        if llm_expr is not None:
+            reaction = Reaction(expression=llm_expr, reason=reaction.reason)
         ai_log.record(settings.gemini_model, observation, reaction, elapsed)
     else:
-        reaction = Reaction(expression=Expression.HAPPY, reason="Chatting with user.")
+        reaction = Reaction(
+            expression=llm_expr or Expression.HAPPY, reason="Chatting with user."
+        )
 
     memory.record_exchange(
         user_text=user_text,
@@ -226,3 +259,27 @@ def _failure(status_code: int, message: str, processing_time_ms: int) -> JSONRes
 
 def _elapsed_ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
+
+
+def _to_expression(name: str | None) -> Expression | None:
+    if not name:
+        return None
+    try:
+        return Expression(name.strip().lower())
+    except ValueError:
+        return None
+
+
+def _parse_emotion_reply(raw: str) -> tuple[Expression, str]:
+    """Extract leading [EMOTION] tag and strip emojis/markdown for clean TTS."""
+
+    expression = Expression.HAPPY
+    text = raw
+    match = _EMOTION_TAG.match(text)
+    if match:
+        parsed = _to_expression(match.group(1))
+        if parsed is not None:
+            expression = parsed
+        text = text[match.end() :]
+    cleaned = " ".join(_EMOJI_AND_MARKUP.sub(" ", text).split()).strip()
+    return expression, cleaned or _FALLBACK_REPLY

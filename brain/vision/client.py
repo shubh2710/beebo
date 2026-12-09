@@ -48,6 +48,7 @@ class ChatModelOutput(BaseModel):
     """Structured JSON returned by Gemini for a chat turn that includes a photo."""
 
     reply: str = Field(min_length=1, max_length=240)
+    emotion: str = Field(default="happy", max_length=20)
     description: str = Field(default="", max_length=240)
     objects: list[str] = Field(default_factory=list, max_length=15)
     scene: str = Field(default="unknown", max_length=40)
