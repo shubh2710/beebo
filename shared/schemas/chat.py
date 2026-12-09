@@ -17,10 +17,15 @@ class ChatTurn(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """Body of POST /api/v1/chat, for both success and failure."""
+    """Body of POST /api/v1/chat, for both success and failure.
+
+    `requested_action` means BRAIN needs BODY to do something (for example
+    "capture_image") and send the same message again with the result attached.
+    """
 
     success: bool
     reply: str | None = None
+    requested_action: str | None = Field(default=None, max_length=40)
     observation: Observation | None = None
     reaction: Reaction | None = None
     processing_time_ms: int = Field(ge=0)
@@ -28,12 +33,12 @@ class ChatResponse(BaseModel):
 
     @model_validator(mode="after")
     def success_matches_payload(self) -> Self:
-        if self.success and not (self.reply and self.reply.strip()):
-            raise ValueError("successful chat requires a reply")
+        if self.success and not (self.reply and self.reply.strip()) and not self.requested_action:
+            raise ValueError("successful chat requires a reply or a requested action")
         if self.success and self.error:
             raise ValueError("successful chat cannot include an error")
-        if not self.success and self.reply is not None:
-            raise ValueError("failed chat cannot include a reply")
+        if not self.success and (self.reply is not None or self.requested_action):
+            raise ValueError("failed chat cannot include a reply or a requested action")
         if not self.success and not (self.error and self.error.strip()):
             raise ValueError("failed chat requires an error")
         return self

@@ -15,17 +15,18 @@ If PowerShell blocks activation: `Set-ExecutionPolicy -Scope CurrentUser RemoteS
 ## Configuration
 Edit `.env` (see `.env.example`). To let a Raspberry Pi reach BRAIN, set `BEEBO_BRAIN_HOST=0.0.0.0` and allow the port in Windows Firewall.
 
-## Ollama (local vision)
-Install Ollama from [ollama.com](https://ollama.com). It runs the model on this machine. An NVIDIA GPU is not required.
+## Gemini API (vision and chat)
+BRAIN calls the Gemini API (`google-genai`, model `gemini-3.5-flash-lite`). Put your key in `.env` as `BEEBO_BRAIN_GEMINI_API_KEY=...` and restart BRAIN. Without a key, BRAIN still runs and answers `/health`; analysis and chat return 503, and BODY keeps the eyes running.
 
-```powershell
-ollama pull gemma3:4b
-ollama serve
-```
-
-`ollama serve` is often already running after install. The first analysis loads several GB and can take longer than later ones. Defaults: host `127.0.0.1`, port `11434`, model `gemma3:4b`, timeout 120 seconds. Change them with `BEEBO_BRAIN_OLLAMA_*` in `.env`.
-
-Without Ollama, BRAIN still runs and answers `/health`; analysis returns 503, and BODY keeps the eyes running and retries with a growing delay.
+## Photos on request, skills and voice
+- BODY does not send photos on a timer. Its camera is used only when BRAIN asks for one during a conversation (for example "what are you looking at, beebo?"). Set `BEEBO_BODY_PERIODIC_LOOK_ENABLED=true` only if you want the old timed looks.
+- Skills are `.md` files in the `skills/` folder (`BEEBO_BRAIN_SKILLS_DIR`). Each file has a short front-matter block with `name`, `description` (at most 200 characters) and `action`. The AI reads the descriptions and uses a skill when it fits. `skills/_TEMPLATE.md` shows the format; files starting with `_` are ignored. Restart BRAIN after adding one. Built-in: `capture_image`.
+- Voice: install `SpeechRecognition` and `sounddevice` (already in `requirements-body.txt`, needs internet for Google speech recognition). Say "beebo" then your question. The console shows what it is doing:
+  - `[LISTEN] on` when the microphone is open
+  - `[HEARD] "..."` for every phrase it recognizes, with or without the wake word
+  - `[WAKE]` when it hears "beebo" (you then have about 8 seconds to ask without repeating the wake word)
+  - `[SEE]` when it sends a photo, `[CHAT]` for the question and answer, `[SAY]` for what it speaks
+- Pick a microphone with `BEEBO_BODY_MIC_DEVICE` (empty = default). Turn listening off with `BEEBO_BODY_LISTEN_ENABLED=false`.
 
 ## Talking and the AI response log
 BODY speaks what BRAIN saw (for example "Hello! A person is sitting nearby.") using the system voice: Windows needs nothing extra; Raspberry Pi OS needs `sudo apt install espeak-ng`. It talks at most once every `BEEBO_BODY_SPEECH_MIN_INTERVAL_SECONDS` and never repeats a sentence. Turn it off with `BEEBO_BODY_SPEECH_ENABLED=false`.

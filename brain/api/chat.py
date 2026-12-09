@@ -1,4 +1,10 @@
-"""POST /api/v1/chat — user speech/text + optional camera frame -> short reply + memory."""
+"""POST /api/v1/chat — text (+ optional photo) in, short spoken reply out.
+
+Flow:
+- Text only: the model decides (via skills) whether it needs a photo. If it does, BRAIN
+  answers with requested_action="capture_image" and BODY sends the same text again with a photo.
+- Text + photo: the model answers about that photo and returns a short description for memory.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +19,7 @@ from brain.api.vision import get_vision_client
 from brain.config import get_settings
 from brain.personality.memory import ConversationMemory
 from brain.personality.personality import Personality
+from brain.skills.loader import SkillSet
 from brain.vision.ai_log import AiResponseLog
 from brain.vision.client import VisionClient
 from brain.vision.errors import (
@@ -33,6 +40,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix=API_V1_PREFIX, tags=["chat"])
 
+_FALLBACK_REPLY = "Hmm, I am not sure. Can you ask again?"
 _ERROR_STATUS: dict[type[VisionError], int] = {
     ProviderTimeoutError: 504,
     ProviderUnavailableError: 503,
@@ -45,9 +53,12 @@ async def chat_with_beebo(
     request: Request,
     text: Annotated[str, Form(min_length=1, max_length=500)],
     client: Annotated[VisionClient, Depends(get_vision_client)],
-    image: Annotated[UploadFile | None, File(description="Optional JPEG or PNG frame.")] = None,
+    image: Annotated[UploadFile | None, File(description="Optional JPEG or PNG photo.")] = None,
+    allow_capture: Annotated[
+        bool, Form(description="False when BODY has no camera; BRAIN then never asks for a photo.")
+    ] = True,
 ) -> JSONResponse:
-    """Chat with BEEBO using optional camera view and rolling 10-turn + summary memory."""
+    """Chat with BEEBO. Asks for a photo only when the model decides it needs one."""
 
     cleaned_text = text.strip()
     if not cleaned_text:
@@ -55,9 +66,6 @@ async def chat_with_beebo(
 
     settings = get_settings()
     gate: InferenceGate = request.app.state.inference_gate
-    personality: Personality = request.app.state.personality
-    memory: ConversationMemory = request.app.state.memory
-    ai_log: AiResponseLog = request.app.state.ai_log
 
     image_bytes: bytes | None = None
     if image is not None:
@@ -72,11 +80,9 @@ async def chat_with_beebo(
     started = time.perf_counter()
     try:
         try:
-            output = await client.chat(
-                user_text=cleaned_text,
-                memory_context=memory.format_for_prompt(),
-                image_bytes=image_bytes,
-            )
+            if image_bytes is None:
+                return await _answer_text(request, client, cleaned_text, allow_capture, started)
+            return await _answer_with_photo(request, client, cleaned_text, image_bytes, started)
         except VisionError as exc:
             elapsed = _elapsed_ms(started)
             logger.warning("chat failed: %s", exc.message)
@@ -85,47 +91,100 @@ async def chat_with_beebo(
             elapsed = _elapsed_ms(started)
             logger.exception("chat failed unexpectedly")
             return _failure(500, "Chat failed.", elapsed)
+    finally:
+        gate.release()
 
-        elapsed = _elapsed_ms(started)
-        observation: Observation | None = None
-        if output.description.strip():
-            observation = Observation(
-                description=output.description.strip(),
-                objects=[o.strip() for o in output.objects if o.strip()],
-                scene=output.scene.strip() or "unknown",
-            )
-            reaction = personality.react(observation)
-        else:
-            reaction = Reaction(expression=Expression.HAPPY, reason="Chatting with user.")
 
-        memory.record_exchange(
-            user_text=cleaned_text,
-            beebo_reply=output.reply.strip(),
-            image_note=observation.description if observation else None,
-        )
-        await memory.compact_if_needed(summarizer=client.summarize)
+async def _answer_text(
+    request: Request,
+    client: VisionClient,
+    user_text: str,
+    allow_capture: bool,
+    started: float,
+) -> JSONResponse:
+    memory: ConversationMemory = request.app.state.memory
+    skills: SkillSet = request.app.state.skills
 
-        logger.info(
-            "AI chat: U=%r | B=%r | saw=%s | reaction=%s | %d ms",
-            cleaned_text,
-            output.reply.strip(),
-            observation.description if observation else "none",
-            reaction.expression.value,
-            elapsed,
-        )
-        if observation is not None:
-            ai_log.record(settings.gemini_model, observation, reaction, elapsed)
-
+    turn = await client.chat_turn(
+        user_text=user_text,
+        memory_context=memory.format_for_prompt(),
+        skills=skills,
+        can_capture=allow_capture,
+    )
+    elapsed = _elapsed_ms(started)
+    if turn.requested_action:
+        logger.info("[SEE] model asked BODY for '%s'; waiting for the photo", turn.requested_action)
         body = ChatResponse(
             success=True,
-            reply=output.reply.strip(),
-            observation=observation,
-            reaction=reaction,
+            requested_action=turn.requested_action,
             processing_time_ms=elapsed,
         )
         return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
-    finally:
-        gate.release()
+
+    reply = (turn.reply or _FALLBACK_REPLY).strip()
+    memory.record_exchange(user_text=user_text, beebo_reply=reply)
+    await memory.compact_if_needed(summarizer=client.summarize)
+    logger.info("[CHAT] U=%r | B=%r | %d ms", user_text, reply, elapsed)
+
+    body = ChatResponse(success=True, reply=reply, processing_time_ms=elapsed)
+    return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
+
+
+async def _answer_with_photo(
+    request: Request,
+    client: VisionClient,
+    user_text: str,
+    image_bytes: bytes,
+    started: float,
+) -> JSONResponse:
+    settings = get_settings()
+    personality: Personality = request.app.state.personality
+    memory: ConversationMemory = request.app.state.memory
+    ai_log: AiResponseLog = request.app.state.ai_log
+
+    output = await client.chat(
+        user_text=user_text,
+        memory_context=memory.format_for_prompt(),
+        image_bytes=image_bytes,
+    )
+    elapsed = _elapsed_ms(started)
+    reply = output.reply.strip()
+
+    observation: Observation | None = None
+    if output.description.strip():
+        observation = Observation(
+            description=output.description.strip(),
+            objects=[o.strip() for o in output.objects if o.strip()],
+            scene=output.scene.strip() or "unknown",
+        )
+        reaction = personality.react(observation)
+        ai_log.record(settings.gemini_model, observation, reaction, elapsed)
+    else:
+        reaction = Reaction(expression=Expression.HAPPY, reason="Chatting with user.")
+
+    memory.record_exchange(
+        user_text=user_text,
+        beebo_reply=reply,
+        image_note=observation.description if observation else None,
+    )
+    await memory.compact_if_needed(summarizer=client.summarize)
+    logger.info(
+        "[SEE] photo | U=%r | B=%r | saw=%s | reaction=%s | %d ms",
+        user_text,
+        reply,
+        observation.description if observation else "none",
+        reaction.expression.value,
+        elapsed,
+    )
+
+    body = ChatResponse(
+        success=True,
+        reply=reply,
+        observation=observation,
+        reaction=reaction,
+        processing_time_ms=elapsed,
+    )
+    return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
 
 
 def _status_for(exc: VisionError) -> int:

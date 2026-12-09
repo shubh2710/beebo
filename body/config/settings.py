@@ -10,7 +10,7 @@ class BodySettings(CommonSettings):
 
     brain_host: str = Field(default="127.0.0.1", validation_alias="BEEBO_BODY_BRAIN_HOST")
     brain_port: int = Field(default=8000, ge=1, le=65535, validation_alias="BEEBO_BODY_BRAIN_PORT")
-    # Longer than BRAIN's Ollama timeout so BRAIN can report its own timeout first.
+    # Longer than BRAIN's Gemini timeout so BRAIN can report its own timeout first.
     request_timeout_seconds: float = Field(
         default=150.0, gt=0, le=900, validation_alias="BEEBO_BODY_REQUEST_TIMEOUT_SECONDS"
     )
@@ -28,8 +28,15 @@ class BodySettings(CommonSettings):
     )
     jpeg_quality: int = Field(default=70, ge=10, le=100, validation_alias="BEEBO_BODY_JPEG_QUALITY")
 
+    # Off by default: photos are sent only when BRAIN asks for one during a conversation.
+    periodic_look_enabled: bool = Field(
+        default=False, validation_alias="BEEBO_BODY_PERIODIC_LOOK_ENABLED"
+    )
     look_interval_seconds: float = Field(
         default=3.0, ge=0.2, le=600, validation_alias="BEEBO_BODY_LOOK_INTERVAL_SECONDS"
+    )
+    health_interval_seconds: float = Field(
+        default=10.0, ge=1, le=600, validation_alias="BEEBO_BODY_HEALTH_INTERVAL_SECONDS"
     )
     max_idle_look_seconds: float = Field(
         default=30.0, ge=1, le=3600, validation_alias="BEEBO_BODY_MAX_IDLE_LOOK_SECONDS"
@@ -49,6 +56,8 @@ class BodySettings(CommonSettings):
     listen_language: str = Field(
         default="en-IN", min_length=2, validation_alias="BEEBO_BODY_LISTEN_LANGUAGE"
     )
+    # Empty = system default microphone. A number (0, 1, ...) or a device name also works.
+    mic_device: str = Field(default="", validation_alias="BEEBO_BODY_MIC_DEVICE")
 
     display_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_DISPLAY_ENABLED")
     fullscreen: bool = Field(default=False, validation_alias="BEEBO_BODY_FULLSCREEN")

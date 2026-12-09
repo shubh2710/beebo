@@ -1,4 +1,8 @@
-"""Background loop: look through the camera, ask BRAIN, post the reaction to the board."""
+"""Background loop: camera access, BRAIN health checks, and optional periodic looks.
+
+By default BODY does NOT send images on a timer. Photos are sent only when BRAIN asks
+for one during a conversation (see `capture_jpeg`). Periodic looks are opt-in.
+"""
 
 from __future__ import annotations
 
@@ -29,7 +33,9 @@ class Brain(Protocol):
 
 @dataclass(frozen=True)
 class LookSettings:
+    periodic_enabled: bool
     interval_seconds: float
+    health_interval_seconds: float
     max_idle_seconds: float
     change_threshold: float
     upload_max_width: int
@@ -37,8 +43,7 @@ class LookSettings:
 
 
 class LookWorker:
-    """Runs in its own thread so opening the camera, reading frames and slow AI calls never
-    block the eyes. Owns the camera: opens it in run() and closes it on the way out."""
+    """Runs in its own thread. Owns the camera; other threads take photos through `capture_jpeg`."""
 
     def __init__(
         self,
@@ -53,6 +58,7 @@ class LookWorker:
         self._talker = talker
         self._open_camera = open_camera
         self._camera: FrameSource | None = None
+        self._camera_lock = threading.Lock()
         self._board = board
         self._settings = settings
         self._clock = clock
@@ -60,12 +66,19 @@ class LookWorker:
         self._last_sent: float | None = None
         self._failures = 0
         self._reported_offline = False
-        self._jpeg_lock = threading.Lock()
-        self._latest_jpeg: bytes | None = None
 
-    def latest_jpeg(self) -> bytes | None:
-        with self._jpeg_lock:
-            return self._latest_jpeg
+    def camera_ready(self) -> bool:
+        return self._camera is not None
+
+    def capture_jpeg(self) -> bytes | None:
+        """One photo, encoded for upload. Safe to call from any thread. None if no camera."""
+
+        with self._camera_lock:
+            camera = self._camera
+            frame = camera.read() if camera is not None else None
+        if frame is None:
+            return None
+        return encode_jpeg(frame, self._settings.upload_max_width, self._settings.jpeg_quality)
 
     def run(self, stop: threading.Event) -> None:
         self.start_camera()
@@ -78,35 +91,44 @@ class LookWorker:
                     self._failures += 1
                 stop.wait(self.next_delay())
         finally:
-            if self._camera is not None:
-                self._camera.close()
+            with self._camera_lock:
+                if self._camera is not None:
+                    self._camera.close()
+                    self._camera = None
 
     def start_camera(self) -> None:
         if self._open_camera is None:
-            logger.info("camera disabled; BEEBO will only check that BRAIN is reachable")
+            logger.info("camera disabled; BEEBO cannot take photos")
             return
         started = time.monotonic()
         try:
-            self._camera = self._open_camera()
+            camera = self._open_camera()
         except CameraError as exc:
             logger.error("%s Continuing without the camera.", exc)
             return
+        with self._camera_lock:
+            self._camera = camera
         logger.info("camera ready", extra={"open_seconds": round(time.monotonic() - started, 1)})
 
     def next_delay(self) -> float:
-        """Normal interval, doubled per consecutive failure up to MAX_BACKOFF_SECONDS."""
+        """Health cadence (or look cadence when periodic looks are on), backing off on failure."""
 
+        base = (
+            self._settings.interval_seconds
+            if self._settings.periodic_enabled
+            else self._settings.health_interval_seconds
+        )
         if self._failures == 0:
-            return self._settings.interval_seconds
-        backoff = self._settings.interval_seconds * (2 ** min(self._failures, 6))
-        return min(MAX_BACKOFF_SECONDS, backoff)
+            return base
+        return min(MAX_BACKOFF_SECONDS, base * (2 ** min(self._failures, 6)))
 
     def step(self) -> None:
-        if self._camera is None:
+        if not self._settings.periodic_enabled or self._camera is None:
             self._check_health()
             return
 
-        frame = self._camera.read()
+        with self._camera_lock:
+            frame = self._camera.read() if self._camera is not None else None
         if frame is None:
             logger.warning("camera returned no frame")
             self._failures += 1
@@ -120,8 +142,6 @@ class LookWorker:
             return
 
         jpeg = encode_jpeg(frame, self._settings.upload_max_width, self._settings.jpeg_quality)
-        with self._jpeg_lock:
-            self._latest_jpeg = jpeg
         result = self._brain.analyze(jpeg)
         self._handle(result)
         if result.status is LookStatus.OK:

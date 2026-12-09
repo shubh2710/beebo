@@ -13,7 +13,18 @@ from shared.schemas.reaction import Expression, Reaction
 from shared.schemas.vision import Observation
 
 _SETTINGS = LookSettings(
+    periodic_enabled=True,
     interval_seconds=1.0,
+    health_interval_seconds=1.0,
+    max_idle_seconds=30.0,
+    change_threshold=8.0,
+    upload_max_width=320,
+    jpeg_quality=70,
+)
+_NO_PERIODIC = LookSettings(
+    periodic_enabled=False,
+    interval_seconds=1.0,
+    health_interval_seconds=10.0,
     max_idle_seconds=30.0,
     change_threshold=8.0,
     upload_max_width=320,
@@ -186,6 +197,32 @@ def test_run_opens_and_closes_the_camera() -> None:
     stop.set()
     thread.join(timeout=3)
     assert camera.closed
+
+
+def test_default_sends_no_photos_on_a_timer() -> None:
+    brain = FakeBrain(LookResult(LookStatus.OK, reaction=_HAPPY))
+    worker = LookWorker(brain, ReactionBoard(), _NO_PERIODIC, lambda: FakeCamera(), FakeClock())
+    worker.start_camera()
+    for _ in range(5):
+        worker.step()
+    assert brain.sent == []
+    assert worker.next_delay() == _NO_PERIODIC.health_interval_seconds
+
+
+def test_capture_jpeg_takes_one_photo_on_demand() -> None:
+    worker = LookWorker(
+        FakeBrain(LookResult(LookStatus.OK, reaction=_HAPPY)),
+        ReactionBoard(),
+        _NO_PERIODIC,
+        lambda: FakeCamera(),
+        FakeClock(),
+    )
+    assert worker.capture_jpeg() is None
+    worker.start_camera()
+    assert worker.camera_ready()
+    jpeg = worker.capture_jpeg()
+    assert jpeg is not None
+    assert jpeg.startswith(b"\xff\xd8\xff")
 
 
 def test_run_stops_when_event_is_set() -> None:

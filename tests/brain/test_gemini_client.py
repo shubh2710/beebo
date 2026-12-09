@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from google.genai import errors as genai_errors
+from google.genai import types
 
 from brain.vision.client import GeminiVisionClient
 from brain.vision.errors import (
@@ -144,3 +145,62 @@ def test_malformed_output_is_model_error() -> None:
     )
     with pytest.raises(ModelOutputError, match="not JSON"):
         asyncio.run(client.analyze(_JPEG))
+
+
+class SequencedModels:
+    """Returns the given responses one after another; records every request."""
+
+    def __init__(self, responses: list[Any]) -> None:
+        self._responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    async def generate_content(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return self._responses.pop(0)
+
+
+def _skill_set(tmp_path: Any) -> Any:
+    from brain.skills.loader import load_skills
+
+    return load_skills(tmp_path)
+
+
+def test_chat_turn_plain_reply_without_skills(tmp_path: Any) -> None:
+    models = SequencedModels([SimpleNamespace(text="Hello!", function_calls=None)])
+    client = GeminiVisionClient(
+        api_key="test-key", model="gemini-3.5-flash-lite", timeout_seconds=5,
+        sdk_client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+    )
+    turn = asyncio.run(
+        client.chat_turn("hi", "", _skill_set(tmp_path), can_capture=True)
+    )
+    assert turn.reply == "Hello!"
+    assert turn.requested_action is None
+    assert not models.calls[0]["config"].tools
+
+
+def test_chat_turn_model_calls_capture_skill(tmp_path: Any) -> None:
+    (tmp_path / "capture_image.md").write_text(
+        "---\nname: capture_image\n"
+        "description: Take a photo when the user asks what BEEBO sees.\n"
+        "action: capture_image\n---\n",
+        encoding="utf-8",
+    )
+    call = SimpleNamespace(name="capture_image", args={})
+    first = SimpleNamespace(
+        text=None,
+        function_calls=[call],
+        candidates=[SimpleNamespace(content=types.Content(role="model", parts=[]))],
+    )
+    models = SequencedModels([first])
+    client = GeminiVisionClient(
+        api_key="test-key", model="gemini-3.5-flash-lite", timeout_seconds=5,
+        sdk_client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+    )
+    turn = asyncio.run(
+        client.chat_turn("what are you looking at", "", _skill_set(tmp_path), can_capture=True)
+    )
+    assert turn.requested_action == "capture_image"
+    assert turn.reply is None
+    tools = models.calls[0]["config"].tools
+    assert tools[0].function_declarations[0].name == "capture_image"

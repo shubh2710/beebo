@@ -23,7 +23,7 @@ class LookStatus(StrEnum):
     BUSY = "busy"
     # BRAIN could not be reached at all.
     OFFLINE = "offline"
-    # BRAIN answered but could not analyze (Ollama down, timeout, bad output).
+    # BRAIN answered but could not analyze (Gemini down, timeout, bad output).
     FAILED = "failed"
 
 
@@ -40,6 +40,7 @@ class LookResult:
 class ChatResult:
     status: LookStatus
     reply: str | None = None
+    requested_action: str | None = None
     reaction: Reaction | None = None
     observation: Observation | None = None
     error: str | None = None
@@ -97,14 +98,11 @@ class BrainClient:
             observation=body.observation,
         )
 
-    def chat(self, text: str, jpeg: bytes | None = None) -> ChatResult:
+    def chat(self, text: str, jpeg: bytes | None = None, allow_capture: bool = True) -> ChatResult:
         files = {"image": ("frame.jpg", jpeg, "image/jpeg")} if jpeg else None
+        data = {"text": text, "allow_capture": "true" if allow_capture else "false"}
         try:
-            response = self._http.post(
-                f"{API_V1_PREFIX}/chat",
-                data={"text": text},
-                files=files,
-            )
+            response = self._http.post(f"{API_V1_PREFIX}/chat", data=data, files=files)
         except httpx.TimeoutException:
             return ChatResult(LookStatus.FAILED, error="BRAIN did not answer in time.")
         except httpx.HTTPError as exc:
@@ -118,7 +116,7 @@ class BrainClient:
             return ChatResult(
                 LookStatus.FAILED, error=f"BRAIN returned HTTP {response.status_code}."
             )
-        if not body.success or not body.reply:
+        if not body.success:
             return ChatResult(
                 LookStatus.FAILED,
                 error=body.error or f"BRAIN returned HTTP {response.status_code}.",
@@ -127,6 +125,7 @@ class BrainClient:
         return ChatResult(
             LookStatus.OK,
             reply=body.reply,
+            requested_action=body.requested_action,
             reaction=body.reaction,
             observation=body.observation,
             processing_time_ms=body.processing_time_ms,

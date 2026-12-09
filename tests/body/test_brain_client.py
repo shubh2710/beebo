@@ -79,3 +79,17 @@ def test_health() -> None:
     health = _client(lambda _r: httpx.Response(200, json=body)).health()
     assert health is not None
     assert health.version == "1.0.0"
+
+def test_chat_sends_allow_capture_and_returns_requested_action() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["sent_flag"] = b"allow_capture=false" in request.content
+        body = {"success": True, "requested_action": "capture_image", "processing_time_ms": 4}
+        return httpx.Response(200, json=body)
+
+    result = _client(handler).chat("what are you looking at", allow_capture=False)
+    assert seen == {"sent_flag": True}
+    assert result.status is LookStatus.OK
+    assert result.requested_action == "capture_image"
+    assert result.reply is None

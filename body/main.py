@@ -63,14 +63,19 @@ def main(argv: list[str] | None = None) -> int:
             brain=brain,
             board=board,
             speaker=speaker,
-            get_latest_jpeg=worker.latest_jpeg,
+            capture_jpeg=worker.capture_jpeg,
+            camera_ready=worker.camera_ready,
             wake_word=settings.wake_word,
             language=settings.listen_language,
+            mic_device=settings.mic_device,
         )
         voice_thread = threading.Thread(
             target=listener.run, args=(stop,), name="voice-listener", daemon=True
         )
         voice_thread.start()
+        logger.info("voice listening starting; say '%s' to talk", settings.wake_word)
+    else:
+        logger.info("voice listening disabled (BEEBO_BODY_LISTEN_ENABLED=false)")
 
     try:
         _run_front(settings, board, stop, deadline)
@@ -133,7 +138,9 @@ def _camera_opener(settings: BodySettings) -> Callable[[], FrameSource] | None:
 
 def _look_settings(settings: BodySettings) -> LookSettings:
     return LookSettings(
+        periodic_enabled=settings.periodic_look_enabled,
         interval_seconds=settings.look_interval_seconds,
+        health_interval_seconds=settings.health_interval_seconds,
         max_idle_seconds=settings.max_idle_look_seconds,
         change_threshold=settings.change_threshold,
         upload_max_width=settings.upload_max_width,

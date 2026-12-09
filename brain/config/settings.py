@@ -17,6 +17,8 @@ class BrainSettings(CommonSettings):
     gemini_timeout_seconds: float = Field(
         default=30.0, gt=0, le=300, validation_alias="BEEBO_BRAIN_GEMINI_TIMEOUT_SECONDS"
     )
+    # Folder of skill .md files the model may use (see skills/_TEMPLATE.md).
+    skills_dir: str = Field(default="skills", validation_alias="BEEBO_BRAIN_SKILLS_DIR")
     # JSONL record of every AI response. Empty string turns it off.
     ai_log_file: str = Field(
         default="logs/ai_responses.jsonl", validation_alias="BEEBO_BRAIN_AI_LOG_FILE"

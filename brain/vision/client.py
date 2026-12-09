@@ -1,4 +1,4 @@
-"""Gemini vision & chat client using google-genai. Structured for future tool calling."""
+"""Gemini client using google-genai: vision analysis, chat with skills, and memory summaries."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from google import genai
@@ -14,6 +15,8 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from brain.personality.memory import ChatExchange
+from brain.skills.actions import ActionContext
+from brain.skills.loader import SkillSet
 from brain.vision.errors import (
     ModelOutputError,
     ProviderTimeoutError,
@@ -26,6 +29,7 @@ from brain.vision.prompt import (
     MAX_OUTPUT_TOKENS,
     MAX_SUMMARY_TOKENS,
     SUMMARY_PROMPT,
+    TURN_SYSTEM_PROMPT,
 )
 from brain.vision.tools import ToolCallable
 from shared.schemas.vision import Observation
@@ -34,15 +38,24 @@ logger = logging.getLogger(__name__)
 
 _PNG_PREFIX = b"\x89PNG\r\n\x1a\n"
 _ERROR_LIMIT = 300
+MAX_TOOL_STEPS = 2
 
 
 class ChatModelOutput(BaseModel):
-    """Structured JSON returned by Gemini for a chat turn."""
+    """Structured JSON returned by Gemini for a chat turn that includes a photo."""
 
     reply: str = Field(min_length=1, max_length=240)
     description: str = Field(default="", max_length=240)
     objects: list[str] = Field(default_factory=list, max_length=15)
     scene: str = Field(default="unknown", max_length=40)
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    """Outcome of a text-only turn: a spoken reply, or a request for BODY to act first."""
+
+    reply: str | None = None
+    requested_action: str | None = None
 
 
 class VisionClient(Protocol):
@@ -55,11 +68,19 @@ class VisionClient(Protocol):
         image_bytes: bytes | None = None,
     ) -> ChatModelOutput: ...
 
+    async def chat_turn(
+        self,
+        user_text: str,
+        memory_context: str,
+        skills: SkillSet,
+        can_capture: bool,
+    ) -> TurnResult: ...
+
     async def summarize(self, existing_summary: str, dropped: list[ChatExchange]) -> str: ...
 
 
 class GeminiVisionClient:
-    """Calls Gemini generate_content for vision analysis, chat, and compact memory summaries."""
+    """Calls Gemini generate_content for vision analysis, chat, skills, and memory summaries."""
 
     def __init__(
         self,
@@ -85,10 +106,12 @@ class GeminiVisionClient:
         self._sdk_client = genai.Client(api_key=self._api_key)
         return self._sdk_client
 
-    async def _generate(self, contents: list[Any], config: types.GenerateContentConfig) -> str:
+    async def _generate_response(
+        self, contents: list[Any], config: types.GenerateContentConfig
+    ) -> Any:
         client = self._client()
         try:
-            response = await asyncio.wait_for(
+            return await asyncio.wait_for(
                 client.aio.models.generate_content(
                     model=self._model,
                     contents=contents,
@@ -103,14 +126,16 @@ class GeminiVisionClient:
         except genai_errors.APIError as exc:
             detail = (exc.message or str(exc)).strip()[:_ERROR_LIMIT]
             raise ProviderUnavailableError(f"Gemini API error: {detail}") from exc
+        except (ProviderUnavailableError, ProviderTimeoutError, ModelOutputError):
+            raise
         except Exception as exc:
-            if isinstance(exc, (ProviderUnavailableError, ProviderTimeoutError, ModelOutputError)):
-                raise
             raise ProviderUnavailableError(
                 "Could not reach Gemini API. Check network connectivity and "
                 "BEEBO_BRAIN_GEMINI_API_KEY."
             ) from exc
 
+    async def _generate(self, contents: list[Any], config: types.GenerateContentConfig) -> str:
+        response = await self._generate_response(contents, config)
         content = getattr(response, "text", None)
         logger.debug("model raw response: %s", content)
         if not isinstance(content, str) or not content.strip():
@@ -141,15 +166,14 @@ class GeminiVisionClient:
         memory_context: str,
         image_bytes: bytes | None = None,
     ) -> ChatModelOutput:
-        config_kwargs: dict[str, Any] = {
-            "temperature": 0.5,
-            "max_output_tokens": MAX_OUTPUT_TOKENS,
-            "response_mime_type": "application/json",
-            "response_schema": ChatModelOutput,
-        }
-        if self._tools:
-            config_kwargs["tools"] = self._tools
+        """Chat about one photo. Returns the reply plus a short description of the photo."""
 
+        config = types.GenerateContentConfig(
+            temperature=0.5,
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+            response_mime_type="application/json",
+            response_schema=ChatModelOutput,
+        )
         prompt_parts = [CHAT_SYSTEM_PROMPT]
         if memory_context:
             prompt_parts.append(memory_context)
@@ -160,12 +184,69 @@ class GeminiVisionClient:
             mime_type = "image/png" if image_bytes.startswith(_PNG_PREFIX) else "image/jpeg"
             contents.append(types.Part.from_bytes(data=image_bytes, mime_type=mime_type))
 
-        raw = await self._generate(contents, types.GenerateContentConfig(**config_kwargs))
+        raw = await self._generate(contents, config)
         try:
-            payload = json.loads(raw)
-            return ChatModelOutput.model_validate(payload)
+            return ChatModelOutput.model_validate(json.loads(raw))
         except Exception as exc:
             raise ModelOutputError("Gemini returned invalid chat JSON.") from exc
+
+    async def chat_turn(
+        self,
+        user_text: str,
+        memory_context: str,
+        skills: SkillSet,
+        can_capture: bool,
+    ) -> TurnResult:
+        """Text-only turn. The model may call skills; a skill can ask BODY for a photo."""
+
+        ctx = ActionContext(can_capture=can_capture)
+        declarations = skills.declarations()
+        config_kwargs: dict[str, Any] = {
+            "temperature": 0.5,
+            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "system_instruction": TURN_SYSTEM_PROMPT,
+            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+        }
+        if declarations:
+            config_kwargs["tools"] = [
+                types.Tool(
+                    function_declarations=[
+                        types.FunctionDeclaration(
+                            name=str(item["name"]), description=str(item["description"])
+                        )
+                        for item in declarations
+                    ]
+                )
+            ]
+        config = types.GenerateContentConfig(**config_kwargs)
+
+        parts = (memory_context, f"User: {user_text.strip()}")
+        prompt = "\n\n".join(part for part in parts if part)
+        contents: list[Any] = [types.Content(role="user", parts=[types.Part(text=prompt)])]
+
+        for _ in range(MAX_TOOL_STEPS):
+            response = await self._generate_response(contents, config)
+            calls = list(response.function_calls or [])
+            if not calls:
+                text = (getattr(response, "text", None) or "").strip()
+                logger.debug("chat turn reply: %s", text)
+                return TurnResult(reply=text or None)
+
+            contents.append(response.candidates[0].content)
+            result_parts: list[types.Part] = []
+            for call in calls:
+                outcome = skills.run(call.name, dict(call.args or {}), ctx)
+                logger.info("[SKILL] model used '%s' -> %s", call.name, outcome.result)
+                if outcome.requested_action:
+                    return TurnResult(requested_action=outcome.requested_action)
+                result_parts.append(
+                    types.Part.from_function_response(
+                        name=call.name, response={"result": outcome.result}
+                    )
+                )
+            contents.append(types.Content(role="user", parts=result_parts))
+
+        return TurnResult(reply=None)
 
     async def summarize(self, existing_summary: str, dropped: list[ChatExchange]) -> str:
         lines = []

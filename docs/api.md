@@ -10,7 +10,7 @@ Liveness check. BODY calls it at start-up and while the camera is off.
 Schema: `shared.schemas.HealthResponse`.
 
 ## POST /api/v1/vision/analyze
-Send one JPEG or PNG as multipart field `image`. BRAIN forwards it to local Ollama, then the personality turns the observation into a reaction. `processing_time_ms` is the Ollama round trip only.
+Send one JPEG or PNG as multipart field `image`. BRAIN sends it to Gemini, then the personality turns the observation into a reaction. `processing_time_ms` is the Gemini round trip only.
 
 Success (`200`):
 ```json
@@ -39,12 +39,24 @@ Failures use the same body with `success: false`, `observation: null`, `reaction
 | 413 | Larger than `BEEBO_BRAIN_MAX_IMAGE_BYTES` |
 | 422 | The `image` field is missing |
 | 429 | Another analysis is already running |
-| 502 | Ollama replied with unusable JSON |
-| 503 | Ollama is down, or the model is not pulled |
-| 504 | Ollama exceeded `BEEBO_BRAIN_OLLAMA_TIMEOUT_SECONDS` |
+| 502 | Gemini replied with unusable JSON |
+| 503 | Gemini is down, or the API key is missing or invalid |
+| 504 | Gemini exceeded `BEEBO_BRAIN_GEMINI_TIMEOUT_SECONDS` |
 | 500 | Unexpected failure (details stay in the log) |
 
 Schema: `shared.schemas.VisionAnalyzeResponse`.
+
+## POST /api/v1/chat
+Form fields: `text` (required), `image` (optional JPEG/PNG), `allow_capture` (`true`/`false`, default `true`).
+
+- Text only: the AI decides whether it needs a photo. It can call a skill from the `skills/` folder. If the skill needs a photo, the response has `reply: null` and `requested_action: "capture_image"`. BODY then takes a photo and sends the same text again with `image` and `allow_capture=false`.
+- With `image`: BRAIN answers with a reply and a short description of the photo.
+
+```json
+{"success": true, "reply": "Ek kap dikh raha hai!", "requested_action": null, "reaction": {"expression": "curious", "reason": "Cup."}, "processing_time_ms": 900, "error": null}
+```
+
+Schema: `shared.schemas.ChatResponse`. Failure statuses match `/vision/analyze`.
 
 ## GET /api/v1/robot/state
 Current mood (each level 0–1, already adjusted for elapsed time), the last reaction and observation, and how many images have been analyzed since BRAIN started.

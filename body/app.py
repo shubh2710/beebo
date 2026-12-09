@@ -36,7 +36,7 @@ def run_eyes(
             if window.should_close():
                 break
             _show(animator, board.expression())
-            window.draw(animator.update(dt))
+            window.draw(animator.update(dt), board.listening)
             dt = window.tick(fps)
     finally:
         window.close()

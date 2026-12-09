@@ -16,6 +16,7 @@ from brain.api.vision import router as vision_router
 from brain.config import get_settings
 from brain.personality.memory import ConversationMemory
 from brain.personality.personality import Personality
+from brain.skills.loader import load_skills
 from brain.vision.ai_log import AiResponseLog
 from brain.vision.gate import InferenceGate
 from brain.vision.tools import ToolRegistry
@@ -46,6 +47,7 @@ def create_app() -> FastAPI:
     app.state.personality = Personality()
     app.state.memory = ConversationMemory()
     app.state.tool_registry = ToolRegistry()
+    app.state.skills = load_skills(get_settings().skills_dir)
     app.state.ai_log = AiResponseLog(get_settings().ai_log_file)
     app.include_router(health_router)
     app.include_router(vision_router)

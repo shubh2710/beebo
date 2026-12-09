@@ -14,6 +14,7 @@ from body.eyes.shapes import EyeShape  # noqa: E402
 BACKGROUND = (0, 0, 0)
 EYE_COLOR = (64, 220, 255)
 GLINT_COLOR = (230, 250, 255)
+LISTENING_COLOR = (255, 60, 60)
 
 # Neutral eye size and placement, relative to the screen.
 _EYE_WIDTH = 0.26
@@ -39,6 +40,13 @@ def draw_eyes(surface: pygame.Surface, frame: EyeFrame) -> None:
             shape=shape,
             outer_is_left=outer_is_left,
         )
+
+
+def draw_listening_dot(surface: pygame.Surface) -> None:
+    """Small red dot in the top-right corner: the microphone is open."""
+
+    width, _height = surface.get_size()
+    pygame.draw.circle(surface, LISTENING_COLOR, (width - 16, 16), 6)
 
 
 def _draw_eye(
@@ -123,8 +131,10 @@ class EyeWindow:
                 return True
         return False
 
-    def draw(self, frame: EyeFrame) -> None:
+    def draw(self, frame: EyeFrame, listening: bool = False) -> None:
         draw_eyes(self._screen, frame)
+        if listening:
+            draw_listening_dot(self._screen)
         pygame.display.flip()
 
     def tick(self, fps: int) -> float:
