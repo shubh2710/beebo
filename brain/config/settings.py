@@ -17,6 +17,12 @@ class BrainSettings(CommonSettings):
     gemini_timeout_seconds: float = Field(
         default=30.0, gt=0, le=300, validation_alias="BEEBO_BRAIN_GEMINI_TIMEOUT_SECONDS"
     )
+    # Separate flag to log full LLM requests & responses even when BEEBO_LOG_LEVEL=INFO.
+    llm_debug: bool = Field(default=False, validation_alias="BEEBO_BRAIN_LLM_DEBUG")
+    # Maximum agent loop steps in LangGraph per user turn.
+    agent_max_steps: int = Field(
+        default=4, ge=1, le=10, validation_alias="BEEBO_BRAIN_AGENT_MAX_STEPS"
+    )
     # Folder of skill .md files the model may use (see skills/_TEMPLATE.md).
     skills_dir: str = Field(default="skills", validation_alias="BEEBO_BRAIN_SKILLS_DIR")
     # JSONL record of every AI response. Empty string turns it off.

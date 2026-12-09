@@ -21,6 +21,7 @@ from body.communication.board import ReactionBoard
 from body.communication.brain_client import BrainClient
 from body.communication.worker import LookSettings, LookWorker
 from body.config import BodySettings, get_settings
+from body.system.commands import CommandRunner
 from shared.constants import APP_VERSION, SERVICE_BODY
 from shared.logging_config import setup_logging
 
@@ -35,7 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(SERVICE_BODY, settings.log_level, settings.log_json)
     logger.info(
         "BEEBO BODY started",
-        extra={"version": APP_VERSION, "brain_url": settings.brain_url},
+        extra={
+            "version": APP_VERSION,
+            "brain_url": settings.brain_url,
+            "log_level": settings.log_level,
+        },
     )
 
     deadline = time.monotonic() + args.seconds if args.seconds > 0 else None
@@ -51,6 +56,11 @@ def main(argv: list[str] | None = None) -> int:
 
     speaker = _make_speaker(settings)
     talker = Talker(speaker, settings.speech_min_interval_seconds) if speaker is not None else None
+    command_runner = CommandRunner(
+        enabled=settings.commands_enabled,
+        safe_mode=settings.commands_safe_mode,
+        timeout_seconds=settings.command_timeout_seconds,
+    )
     worker = LookWorker(
         brain, board, _look_settings(settings), _camera_opener(settings), talker=talker
     )
@@ -68,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
             wake_word=settings.wake_word,
             language=settings.listen_language,
             mic_device=settings.mic_device,
+            run_command=command_runner.run,
+            commands_enabled=command_runner.enabled,
         )
         voice_thread = threading.Thread(
             target=listener.run, args=(stop,), name="voice-listener", daemon=True
@@ -78,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("voice listening disabled (BEEBO_BODY_LISTEN_ENABLED=false)")
 
     try:
-        _run_front(settings, board, stop, deadline)
+        _run_front(settings, board, stop, deadline, speaker)
     except KeyboardInterrupt:
         pass
     finally:
@@ -101,6 +113,7 @@ def _run_front(
     board: ReactionBoard,
     stop: threading.Event,
     deadline: float | None,
+    speaker: Speaker | None = None,
 ) -> None:
     if settings.display_enabled:
         try:
@@ -112,6 +125,7 @@ def _run_front(
                 settings.fullscreen,
                 settings.fps,
                 deadline,
+                is_speaking=lambda: bool(getattr(speaker, "speaking", False)),
             )
             return
         except Exception:

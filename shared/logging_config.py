@@ -10,6 +10,12 @@ from datetime import UTC, datetime
 # Attributes every LogRecord has; anything else was passed via `extra=`.
 _STANDARD_ATTRS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "service"}
 
+_BASE_FACTORY = logging.getLogRecordFactory()
+_CURRENT_SERVICE = "beebo"
+
+# Third-party libraries that flood DEBUG logs with low-level socket/selector noise.
+_NOISY_LOGGERS = ("httpcore", "httpx", "urllib3", "asyncio", "multipart", "google_genai")
+
 
 class JsonFormatter(logging.Formatter):
     """Format records as one JSON object per line, including `extra` fields."""
@@ -30,19 +36,22 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
+def _record_factory(*args: object, **kwargs: object) -> logging.LogRecord:
+    record = _BASE_FACTORY(*args, **kwargs)
+    record.service = _CURRENT_SERVICE
+    return record
+
+
 def setup_logging(service: str, level: str = "INFO", json_output: bool = False) -> None:
     """Configure the root logger. Safe to call more than once."""
 
-    old_factory = logging.getLogRecordFactory()
+    global _CURRENT_SERVICE
+    _CURRENT_SERVICE = service
+    logging.setLogRecordFactory(_record_factory)
 
-    def factory(*args: object, **kwargs: object) -> logging.LogRecord:
-        record = old_factory(*args, **kwargs)
-        record.service = service
-        return record
-
-    logging.setLogRecordFactory(factory)
-
+    numeric_level = getattr(logging, level.strip().upper(), logging.INFO)
     handler = logging.StreamHandler(sys.stderr)
+    handler.setLevel(numeric_level)
     if json_output:
         handler.setFormatter(JsonFormatter())
     else:
@@ -53,4 +62,9 @@ def setup_logging(service: str, level: str = "INFO", json_output: bool = False) 
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(handler)
-    root.setLevel(level.upper())
+    root.setLevel(numeric_level)
+
+    # Keep noisy HTTP/transport libraries at WARNING unless explicitly inspecting them,
+    # so BEEBO's own DEBUG logs (HTTP comms, LLM requests/responses, STT) stay readable.
+    for name in _NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)

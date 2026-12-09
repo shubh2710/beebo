@@ -24,7 +24,11 @@ class StubChatVision:
         return Observation(description="A desk.", objects=["desk"], scene="indoor")
 
     async def chat(
-        self, user_text: str, memory_context: str, image_bytes: bytes | None = None
+        self,
+        user_text: str,
+        memory_context: str,
+        image_bytes: bytes | None = None,
+        capabilities: str = "",
     ) -> ChatModelOutput:
         self.calls.append((user_text, memory_context, image_bytes))
         return ChatModelOutput(
@@ -40,6 +44,8 @@ class StubChatVision:
         memory_context: str,
         skills: SkillSet,
         can_capture: bool,
+        can_run_command: bool = False,
+        tool_result: str | None = None,
     ) -> TurnResult:
         self.turn_calls.append((user_text, can_capture))
         self.memory_seen.append(memory_context)

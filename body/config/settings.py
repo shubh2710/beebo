@@ -54,10 +54,19 @@ class BodySettings(CommonSettings):
     listen_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_LISTEN_ENABLED")
     wake_word: str = Field(default="beebo", min_length=1, validation_alias="BEEBO_BODY_WAKE_WORD")
     listen_language: str = Field(
-        default="en-IN", min_length=2, validation_alias="BEEBO_BODY_LISTEN_LANGUAGE"
+        default="hi-en", min_length=2, validation_alias="BEEBO_BODY_LISTEN_LANGUAGE"
     )
     # Empty = system default microphone. A number (0, 1, ...) or a device name also works.
     mic_device: str = Field(default="", validation_alias="BEEBO_BODY_MIC_DEVICE")
+
+    # Safe Raspberry Pi / device command execution (strictly restricted; no destructive commands).
+    commands_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_COMMANDS_ENABLED")
+    commands_safe_mode: bool = Field(
+        default=True, validation_alias="BEEBO_BODY_COMMANDS_SAFE_MODE"
+    )
+    command_timeout_seconds: float = Field(
+        default=10.0, gt=0, le=60, validation_alias="BEEBO_BODY_COMMAND_TIMEOUT_SECONDS"
+    )
 
     display_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_DISPLAY_ENABLED")
     fullscreen: bool = Field(default=False, validation_alias="BEEBO_BODY_FULLSCREEN")

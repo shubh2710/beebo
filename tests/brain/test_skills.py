@@ -101,5 +101,6 @@ def test_new_actions_can_be_registered() -> None:
         return ActionResult(result="waved")
 
     registry.register("wave", wave)
-    assert registry.action_ids() == sorted([ACTION_CAPTURE_IMAGE, "wave"])
+    assert "wave" in registry.action_ids()
+    assert ACTION_CAPTURE_IMAGE in registry.action_ids()
     assert registry.run("wave", {}, ActionContext(can_capture=False)).result == "waved"

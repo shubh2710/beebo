@@ -1,9 +1,12 @@
-"""HTTP client for BRAIN. Blocking calls; used only from the look worker thread."""
+"""HTTP client for BRAIN. Blocking calls; used only from background worker threads."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+import time
+from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 import httpx
 from pydantic import ValidationError
@@ -13,6 +16,8 @@ from shared.schemas.chat import ChatResponse
 from shared.schemas.health import HealthResponse
 from shared.schemas.reaction import Reaction
 from shared.schemas.vision import Observation, VisionAnalyzeResponse
+
+logger = logging.getLogger(__name__)
 
 _CONNECT_TIMEOUT_SECONDS = 5.0
 
@@ -41,6 +46,7 @@ class ChatResult:
     status: LookStatus
     reply: str | None = None
     requested_action: str | None = None
+    action_args: dict[str, Any] = field(default_factory=dict)
     reaction: Reaction | None = None
     observation: Observation | None = None
     error: str | None = None
@@ -59,24 +65,55 @@ class BrainClient:
         self._http = http or httpx.Client(base_url=base_url, timeout=timeout)
 
     def health(self) -> HealthResponse | None:
+        started = time.perf_counter()
+        logger.debug("[HTTP] --> GET /health")
         try:
             response = self._http.get("/health")
             response.raise_for_status()
-            return HealthResponse.model_validate(response.json())
-        except (httpx.HTTPError, ValueError, ValidationError):
+            parsed = HealthResponse.model_validate(response.json())
+            logger.debug(
+                "[HTTP] <-- %d GET /health (%d ms) service=%s version=%s",
+                response.status_code,
+                _elapsed_ms(started),
+                parsed.service,
+                parsed.version,
+            )
+            return parsed
+        except (httpx.HTTPError, ValueError, ValidationError) as exc:
+            logger.debug("[HTTP] <-- GET /health failed (%d ms): %s", _elapsed_ms(started), exc)
             return None
 
     def analyze(self, jpeg: bytes) -> LookResult:
+        started = time.perf_counter()
+        logger.debug("[HTTP] --> POST %s/vision/analyze image_bytes=%d", API_V1_PREFIX, len(jpeg))
         try:
             response = self._http.post(
                 f"{API_V1_PREFIX}/vision/analyze",
                 files={"image": ("frame.jpg", jpeg, "image/jpeg")},
             )
         except httpx.TimeoutException:
+            logger.debug(
+                "[HTTP] <-- POST %s/vision/analyze timeout (%d ms)",
+                API_V1_PREFIX,
+                _elapsed_ms(started),
+            )
             return LookResult(LookStatus.FAILED, error="BRAIN did not answer in time.")
         except httpx.HTTPError as exc:
+            logger.debug(
+                "[HTTP] <-- POST %s/vision/analyze offline (%d ms): %s",
+                API_V1_PREFIX,
+                _elapsed_ms(started),
+                exc,
+            )
             return LookResult(LookStatus.OFFLINE, error=f"Could not reach BRAIN: {exc}")
 
+        logger.debug(
+            "[HTTP] <-- %d POST %s/vision/analyze (%d ms) body=%s",
+            response.status_code,
+            API_V1_PREFIX,
+            _elapsed_ms(started),
+            response.text[:300],
+        )
         if response.status_code == 429:
             return LookResult(LookStatus.BUSY, error="BRAIN is busy.")
         try:
@@ -98,16 +135,57 @@ class BrainClient:
             observation=body.observation,
         )
 
-    def chat(self, text: str, jpeg: bytes | None = None, allow_capture: bool = True) -> ChatResult:
+    def chat(
+        self,
+        text: str,
+        jpeg: bytes | None = None,
+        allow_capture: bool = True,
+        allow_commands: bool = False,
+        tool_result: str | None = None,
+    ) -> ChatResult:
+        started = time.perf_counter()
         files = {"image": ("frame.jpg", jpeg, "image/jpeg")} if jpeg else None
-        data = {"text": text, "allow_capture": "true" if allow_capture else "false"}
+        data: dict[str, str] = {
+            "text": text,
+            "allow_capture": "true" if allow_capture else "false",
+            "allow_commands": "true" if allow_commands else "false",
+        }
+        if tool_result is not None:
+            data["tool_result"] = tool_result
+
+        logger.debug(
+            "[HTTP] --> POST %s/chat text=%r image_bytes=%d allow_capture=%s "
+            "allow_commands=%s has_tool_result=%s",
+            API_V1_PREFIX,
+            text[:120],
+            len(jpeg) if jpeg else 0,
+            allow_capture,
+            allow_commands,
+            tool_result is not None,
+        )
         try:
             response = self._http.post(f"{API_V1_PREFIX}/chat", data=data, files=files)
         except httpx.TimeoutException:
+            logger.debug(
+                "[HTTP] <-- POST %s/chat timeout (%d ms)", API_V1_PREFIX, _elapsed_ms(started)
+            )
             return ChatResult(LookStatus.FAILED, error="BRAIN did not answer in time.")
         except httpx.HTTPError as exc:
+            logger.debug(
+                "[HTTP] <-- POST %s/chat offline (%d ms): %s",
+                API_V1_PREFIX,
+                _elapsed_ms(started),
+                exc,
+            )
             return ChatResult(LookStatus.OFFLINE, error=f"Could not reach BRAIN: {exc}")
 
+        logger.debug(
+            "[HTTP] <-- %d POST %s/chat (%d ms) body=%s",
+            response.status_code,
+            API_V1_PREFIX,
+            _elapsed_ms(started),
+            response.text[:400],
+        )
         if response.status_code == 429:
             return ChatResult(LookStatus.BUSY, error="BRAIN is busy.")
         try:
@@ -126,6 +204,7 @@ class BrainClient:
             LookStatus.OK,
             reply=body.reply,
             requested_action=body.requested_action,
+            action_args=dict(body.action_args),
             reaction=body.reaction,
             observation=body.observation,
             processing_time_ms=body.processing_time_ms,
@@ -133,3 +212,7 @@ class BrainClient:
 
     def close(self) -> None:
         self._http.close()
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)

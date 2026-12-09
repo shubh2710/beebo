@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 
 from brain.api.chat import router as chat_router
 from brain.api.health import router as health_router
@@ -34,6 +35,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         extra={
             "version": APP_VERSION,
             "gemini_model": settings.gemini_model,
+            "log_level": settings.log_level,
+            "llm_debug": settings.llm_debug,
         },
     )
     yield
@@ -43,6 +46,34 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 def create_app() -> FastAPI:
     app = FastAPI(title="BEEBO BRAIN", version=APP_VERSION, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def log_body_brain_http(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        started = time.perf_counter()
+        client_host = request.client.host if request.client else "unknown"
+        content_len = request.headers.get("content-length", "0")
+        logger.debug(
+            "[HTTP] --> %s %s from=%s content_type=%s bytes=%s",
+            request.method,
+            request.url.path,
+            client_host,
+            request.headers.get("content-type", "-"),
+            content_len,
+        )
+        response = await call_next(request)
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.debug(
+            "[HTTP] <-- %d %s %s (%d ms)",
+            response.status_code,
+            request.method,
+            request.url.path,
+            elapsed_ms,
+        )
+        return response
+
     app.state.inference_gate = InferenceGate()
     app.state.personality = Personality()
     app.state.memory = ConversationMemory()
@@ -62,7 +93,13 @@ app = create_app()
 def main() -> None:
     settings = get_settings()
     setup_logging(SERVICE_BRAIN, settings.log_level, settings.log_json)
-    uvicorn.run(app, host=settings.host, port=settings.port, log_config=None)
+    uvicorn.run(
+        app,
+        host=settings.host,
+        port=settings.port,
+        log_config=None,
+        log_level=settings.log_level.lower(),
+    )
 
 
 if __name__ == "__main__":

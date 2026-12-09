@@ -8,5 +8,6 @@ SERVICE_BODY = "beebo-body"
 
 API_V1_PREFIX = "/api/v1"
 
-# Action BRAIN can request from BODY (for example, a photo when a skill needs one).
+# Actions BRAIN can request from BODY during an agentic chat turn.
 ACTION_CAPTURE_IMAGE = "capture_image"
+ACTION_RUN_COMMAND = "run_command"

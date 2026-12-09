@@ -1,12 +1,13 @@
-"""Gemini client using google-genai: vision analysis, chat with skills, and memory summaries."""
+"""Gemini client using google-genai: vision analysis, LangGraph chat with skills, and summaries."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from google import genai
@@ -14,6 +15,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from brain.agent.graph import BeeboAgent
 from brain.personality.memory import ChatExchange
 from brain.skills.actions import ActionContext
 from brain.skills.loader import SkillSet
@@ -30,6 +32,7 @@ from brain.vision.prompt import (
     MAX_SUMMARY_TOKENS,
     SUMMARY_PROMPT,
     TURN_SYSTEM_PROMPT,
+    with_capabilities,
 )
 from brain.vision.tools import ToolCallable
 from shared.schemas.vision import Observation
@@ -38,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 _PNG_PREFIX = b"\x89PNG\r\n\x1a\n"
 _ERROR_LIMIT = 300
-MAX_TOOL_STEPS = 2
+MAX_TOOL_STEPS = 4
 
 
 class ChatModelOutput(BaseModel):
@@ -56,6 +59,7 @@ class TurnResult:
 
     reply: str | None = None
     requested_action: str | None = None
+    action_args: dict[str, Any] = field(default_factory=dict)
 
 
 class VisionClient(Protocol):
@@ -66,6 +70,7 @@ class VisionClient(Protocol):
         user_text: str,
         memory_context: str,
         image_bytes: bytes | None = None,
+        capabilities: str = "",
     ) -> ChatModelOutput: ...
 
     async def chat_turn(
@@ -74,13 +79,15 @@ class VisionClient(Protocol):
         memory_context: str,
         skills: SkillSet,
         can_capture: bool,
+        can_run_command: bool = False,
+        tool_result: str | None = None,
     ) -> TurnResult: ...
 
     async def summarize(self, existing_summary: str, dropped: list[ChatExchange]) -> str: ...
 
 
 class GeminiVisionClient:
-    """Calls Gemini generate_content for vision analysis, chat, skills, and memory summaries."""
+    """Calls Gemini generate_content for vision analysis, LangGraph agent chat, and summaries."""
 
     def __init__(
         self,
@@ -89,12 +96,24 @@ class GeminiVisionClient:
         timeout_seconds: float,
         tools: Sequence[ToolCallable] | None = None,
         sdk_client: Any | None = None,
+        llm_debug: bool = False,
+        max_steps: int = MAX_TOOL_STEPS,
     ) -> None:
         self._api_key = api_key.strip()
         self._model = model
         self._timeout_seconds = timeout_seconds
         self._tools = list(tools) if tools else []
         self._sdk_client = sdk_client
+        self._llm_debug = llm_debug
+        self._agent = BeeboAgent(max_steps=max_steps)
+
+    def _log_llm(self, message: str, *args: object) -> None:
+        """Log LLM request/response at INFO when BEEBO_BRAIN_LLM_DEBUG=true, else at DEBUG."""
+
+        if self._llm_debug:
+            logger.info("[LLM] " + message, *args)
+        else:
+            logger.debug("[LLM] " + message, *args)
 
     def _client(self) -> Any:
         if self._sdk_client is not None:
@@ -110,8 +129,16 @@ class GeminiVisionClient:
         self, contents: list[Any], config: types.GenerateContentConfig
     ) -> Any:
         client = self._client()
+        started = time.perf_counter()
+        self._log_llm(
+            "--> request model=%s system=%r contents=%s tools=%s",
+            self._model,
+            _truncate(getattr(config, "system_instruction", None), 300),
+            _summarize_contents(contents),
+            _summarize_tools(getattr(config, "tools", None)),
+        )
         try:
-            return await asyncio.wait_for(
+            response = await asyncio.wait_for(
                 client.aio.models.generate_content(
                     model=self._model,
                     contents=contents,
@@ -134,10 +161,22 @@ class GeminiVisionClient:
                 "BEEBO_BRAIN_GEMINI_API_KEY."
             ) from exc
 
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        calls = [
+            f"{c.name}({dict(c.args or {})})"
+            for c in (getattr(response, "function_calls", None) or [])
+        ]
+        self._log_llm(
+            "<-- response (%d ms) text=%r function_calls=%s",
+            elapsed_ms,
+            _truncate(getattr(response, "text", None), 500),
+            calls,
+        )
+        return response
+
     async def _generate(self, contents: list[Any], config: types.GenerateContentConfig) -> str:
         response = await self._generate_response(contents, config)
         content = getattr(response, "text", None)
-        logger.debug("model raw response: %s", content)
         if not isinstance(content, str) or not content.strip():
             raise ModelOutputError("Gemini returned an empty response.")
         return content
@@ -165,6 +204,7 @@ class GeminiVisionClient:
         user_text: str,
         memory_context: str,
         image_bytes: bytes | None = None,
+        capabilities: str = "",
     ) -> ChatModelOutput:
         """Chat about one photo. Returns the reply plus a short description of the photo."""
 
@@ -174,7 +214,7 @@ class GeminiVisionClient:
             response_mime_type="application/json",
             response_schema=ChatModelOutput,
         )
-        prompt_parts = [CHAT_SYSTEM_PROMPT]
+        prompt_parts = [with_capabilities(CHAT_SYSTEM_PROMPT, capabilities)]
         if memory_context:
             prompt_parts.append(memory_context)
         prompt_parts.append(f"User: {user_text.strip()}")
@@ -196,57 +236,51 @@ class GeminiVisionClient:
         memory_context: str,
         skills: SkillSet,
         can_capture: bool,
+        can_run_command: bool = False,
+        tool_result: str | None = None,
     ) -> TurnResult:
-        """Text-only turn. The model may call skills; a skill can ask BODY for a photo."""
+        """Text-only turn run through the LangGraph agent loop with all skills in memory."""
 
-        ctx = ActionContext(can_capture=can_capture)
-        declarations = skills.declarations()
+        ctx = ActionContext(can_capture=can_capture, can_run_command=can_run_command)
+        system_prompt = with_capabilities(TURN_SYSTEM_PROMPT, skills.capabilities_summary())
+        declarations = [] if tool_result is not None else skills.declarations()
+
         config_kwargs: dict[str, Any] = {
             "temperature": 0.5,
             "max_output_tokens": MAX_OUTPUT_TOKENS,
-            "system_instruction": TURN_SYSTEM_PROMPT,
+            "system_instruction": system_prompt,
             "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
         }
         if declarations:
             config_kwargs["tools"] = [
                 types.Tool(
                     function_declarations=[
-                        types.FunctionDeclaration(
-                            name=str(item["name"]), description=str(item["description"])
-                        )
-                        for item in declarations
+                        _to_function_declaration(item) for item in declarations
                     ]
                 )
             ]
         config = types.GenerateContentConfig(**config_kwargs)
 
-        parts = (memory_context, f"User: {user_text.strip()}")
-        prompt = "\n\n".join(part for part in parts if part)
-        contents: list[Any] = [types.Content(role="user", parts=[types.Part(text=prompt)])]
+        prompt_parts = [part for part in (memory_context, f"User: {user_text.strip()}") if part]
+        if tool_result is not None:
+            prompt_parts.append(
+                f"Device tool output:\n{tool_result}\n"
+                "Answer the user briefly and cutely based on this output."
+            )
+        prompt = "\n\n".join(prompt_parts)
 
-        for _ in range(MAX_TOOL_STEPS):
-            response = await self._generate_response(contents, config)
-            calls = list(response.function_calls or [])
-            if not calls:
-                text = (getattr(response, "text", None) or "").strip()
-                logger.debug("chat turn reply: %s", text)
-                return TurnResult(reply=text or None)
-
-            contents.append(response.candidates[0].content)
-            result_parts: list[types.Part] = []
-            for call in calls:
-                outcome = skills.run(call.name, dict(call.args or {}), ctx)
-                logger.info("[SKILL] model used '%s' -> %s", call.name, outcome.result)
-                if outcome.requested_action:
-                    return TurnResult(requested_action=outcome.requested_action)
-                result_parts.append(
-                    types.Part.from_function_response(
-                        name=call.name, response={"result": outcome.result}
-                    )
-                )
-            contents.append(types.Content(role="user", parts=result_parts))
-
-        return TurnResult(reply=None)
+        final_state = await self._agent.run(
+            prompt=prompt,
+            invoke_model=self._generate_response,
+            config=config,
+            skills=skills,
+            ctx=ctx,
+        )
+        return TurnResult(
+            reply=final_state.get("reply"),
+            requested_action=final_state.get("requested_action"),
+            action_args=dict(final_state.get("action_args") or {}),
+        )
 
     async def summarize(self, existing_summary: str, dropped: list[ChatExchange]) -> str:
         lines = []
@@ -261,3 +295,60 @@ class GeminiVisionClient:
             max_output_tokens=MAX_SUMMARY_TOKENS,
         )
         return (await self._generate([prompt], config)).strip()
+
+
+def _to_function_declaration(item: dict[str, object]) -> types.FunctionDeclaration:
+    kwargs: dict[str, Any] = {
+        "name": str(item["name"]),
+        "description": str(item["description"]),
+    }
+    if "parameters" in item:
+        kwargs["parameters"] = item["parameters"]
+    return types.FunctionDeclaration(**kwargs)
+
+
+def _truncate(value: object, limit: int) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    return text if len(text) <= limit else text[:limit] + "...(truncated)"
+
+
+def _summarize_contents(contents: list[Any]) -> str:
+    parts_summary: list[str] = []
+    for item in contents:
+        if isinstance(item, str):
+            parts_summary.append(repr(_truncate(item, 300)))
+        elif hasattr(item, "inline_data") and item.inline_data is not None:
+            data = getattr(item.inline_data, "data", b"") or b""
+            mime = getattr(item.inline_data, "mime_type", "image")
+            parts_summary.append(f"<{mime} {len(data)} bytes>")
+        elif hasattr(item, "parts") and item.parts is not None:
+            role = getattr(item, "role", "?")
+            texts = []
+            for p in item.parts:
+                if getattr(p, "text", None):
+                    texts.append(_truncate(p.text, 250))
+                elif getattr(p, "function_response", None):
+                    fr = p.function_response
+                    texts.append(f"fn_resp({fr.name}={fr.response})")
+                elif getattr(p, "function_call", None):
+                    fc = p.function_call
+                    texts.append(f"fn_call({fc.name})")
+            parts_summary.append(f"{role}:{texts}")
+        else:
+            parts_summary.append(type(item).__name__)
+    return "[" + ", ".join(parts_summary) + "]"
+
+
+def _summarize_tools(tools: Any) -> list[str]:
+    if not tools:
+        return []
+    names: list[str] = []
+    for tool in tools:
+        decls = getattr(tool, "function_declarations", None)
+        if decls:
+            names.extend(str(d.name) for d in decls)
+        elif callable(tool):
+            names.append(getattr(tool, "__name__", "callable"))
+    return names

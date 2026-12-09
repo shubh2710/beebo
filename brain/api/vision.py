@@ -44,6 +44,8 @@ def get_vision_client(request: Request) -> VisionClient:
         model=settings.gemini_model,
         timeout_seconds=settings.gemini_timeout_seconds,
         tools=tools,
+        llm_debug=settings.llm_debug,
+        max_steps=settings.agent_max_steps,
     )
 
 

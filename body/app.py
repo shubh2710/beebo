@@ -1,10 +1,11 @@
-"""Main-thread loops: draw the eyes (or log expressions when there is no display)."""
+"""Main-thread loops: draw the pet face (or log expressions when there is no display)."""
 
 from __future__ import annotations
 
 import logging
 import threading
 import time
+from collections.abc import Callable
 
 from body.communication.board import ReactionBoard
 from body.eyes.animator import EyeAnimator
@@ -23,6 +24,7 @@ def run_eyes(
     fullscreen: bool,
     fps: int,
     deadline: float | None,
+    is_speaking: Callable[[], bool] | None = None,
 ) -> None:
     """Render until the window closes, `stop` is set, or the deadline passes."""
 
@@ -36,7 +38,8 @@ def run_eyes(
             if window.should_close():
                 break
             _show(animator, board.expression())
-            window.draw(animator.update(dt), board.listening)
+            speaking = bool(is_speaking()) if is_speaking is not None else False
+            window.draw(animator.update(dt), board.listening, speaking=speaking)
             dt = window.tick(fps)
     finally:
         window.close()

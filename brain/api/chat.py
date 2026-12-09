@@ -1,9 +1,11 @@
-"""POST /api/v1/chat — text (+ optional photo) in, short spoken reply out.
+"""POST /api/v1/chat — text (+ optional photo or tool result) in, short spoken reply out.
 
 Flow:
-- Text only: the model decides (via skills) whether it needs a photo. If it does, BRAIN
-  answers with requested_action="capture_image" and BODY sends the same text again with a photo.
+- Text only: LangGraph agent decides (via skills) whether it needs a photo or a safe device
+  command. If it does, BRAIN returns `requested_action` (+ `action_args`) and BODY sends the
+  result back.
 - Text + photo: the model answers about that photo and returns a short description for memory.
+- Text + tool_result: the model summarizes the device command output for the user.
 """
 
 from __future__ import annotations
@@ -57,8 +59,14 @@ async def chat_with_beebo(
     allow_capture: Annotated[
         bool, Form(description="False when BODY has no camera; BRAIN then never asks for a photo.")
     ] = True,
+    allow_commands: Annotated[
+        bool, Form(description="True when BODY allows safe Raspberry Pi / system commands.")
+    ] = False,
+    tool_result: Annotated[
+        str | None, Form(description="Output returned by BODY after running a requested action.")
+    ] = None,
 ) -> JSONResponse:
-    """Chat with BEEBO. Asks for a photo only when the model decides it needs one."""
+    """Chat with BEEBO. Uses the LangGraph agent to decide skills, photos, or safe Pi commands."""
 
     cleaned_text = text.strip()
     if not cleaned_text:
@@ -81,7 +89,15 @@ async def chat_with_beebo(
     try:
         try:
             if image_bytes is None:
-                return await _answer_text(request, client, cleaned_text, allow_capture, started)
+                return await _answer_text(
+                    request,
+                    client,
+                    cleaned_text,
+                    allow_capture,
+                    allow_commands,
+                    tool_result,
+                    started,
+                )
             return await _answer_with_photo(request, client, cleaned_text, image_bytes, started)
         except VisionError as exc:
             elapsed = _elapsed_ms(started)
@@ -100,6 +116,8 @@ async def _answer_text(
     client: VisionClient,
     user_text: str,
     allow_capture: bool,
+    allow_commands: bool,
+    tool_result: str | None,
     started: float,
 ) -> JSONResponse:
     memory: ConversationMemory = request.app.state.memory
@@ -110,13 +128,18 @@ async def _answer_text(
         memory_context=memory.format_for_prompt(),
         skills=skills,
         can_capture=allow_capture,
+        can_run_command=allow_commands,
+        tool_result=tool_result,
     )
     elapsed = _elapsed_ms(started)
     if turn.requested_action:
-        logger.info("[SEE] model asked BODY for '%s'; waiting for the photo", turn.requested_action)
+        logger.info(
+            "[AGENT] asked BODY for '%s' args=%s", turn.requested_action, turn.action_args
+        )
         body = ChatResponse(
             success=True,
             requested_action=turn.requested_action,
+            action_args=dict(turn.action_args),
             processing_time_ms=elapsed,
         )
         return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
@@ -140,12 +163,14 @@ async def _answer_with_photo(
     settings = get_settings()
     personality: Personality = request.app.state.personality
     memory: ConversationMemory = request.app.state.memory
+    skills: SkillSet = request.app.state.skills
     ai_log: AiResponseLog = request.app.state.ai_log
 
     output = await client.chat(
         user_text=user_text,
         memory_context=memory.format_for_prompt(),
         image_bytes=image_bytes,
+        capabilities=skills.capabilities_summary(),
     )
     elapsed = _elapsed_ms(started)
     reply = output.reply.strip()

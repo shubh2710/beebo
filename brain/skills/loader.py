@@ -6,6 +6,7 @@ A skill file starts with a small front-matter block:
     name: capture_image
     description: Short sentence the model reads to decide when to use this skill.
     action: capture_image
+    parameters: command:string:Optional parameter spec (name:type:description)
     ---
     Optional notes for humans. These are not sent to the model.
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from brain.skills.actions import ActionContext, ActionRegistry, ActionResult, build_builtin_actions
@@ -33,11 +34,19 @@ class SkillError(ValueError):
 
 
 @dataclass(frozen=True)
+class SkillParam:
+    name: str
+    param_type: str
+    description: str
+
+
+@dataclass(frozen=True)
 class Skill:
     name: str
     description: str
     action: str
     source: str
+    parameters: tuple[SkillParam, ...] = field(default_factory=tuple)
 
 
 class SkillSet:
@@ -54,13 +63,38 @@ class SkillSet:
     def names(self) -> list[str]:
         return sorted(self._skills)
 
-    def declarations(self) -> list[dict[str, object]]:
-        """Function declarations for Gemini: name + short description, no parameters."""
+    def capabilities_summary(self) -> str:
+        """Compact list of all available skills/tools for LLM memory and capability questions."""
 
-        return [
-            {"name": skill.name, "description": skill.description}
+        if not self._skills:
+            return ""
+        lines = [
+            f"- {skill.name}: {skill.description}"
             for skill in sorted(self._skills.values(), key=lambda s: s.name)
         ]
+        header = "Your available skills/tools (mention these if asked what you can do):\n"
+        return header + "\n".join(lines)
+
+    def declarations(self) -> list[dict[str, object]]:
+        """Function declarations for Gemini: name, description, and optional parameters."""
+
+        items: list[dict[str, object]] = []
+        for skill in sorted(self._skills.values(), key=lambda s: s.name):
+            decl: dict[str, object] = {"name": skill.name, "description": skill.description}
+            if skill.parameters:
+                decl["parameters"] = {
+                    "type": "OBJECT",
+                    "properties": {
+                        p.name: {
+                            "type": p.param_type.upper(),
+                            "description": p.description,
+                        }
+                        for p in skill.parameters
+                    },
+                    "required": [p.name for p in skill.parameters],
+                }
+            items.append(decl)
+        return items
 
     def run(self, name: str, args: dict[str, object], ctx: ActionContext) -> ActionResult:
         skill = self._skills.get(name)
@@ -81,7 +115,28 @@ def parse_skill(text: str, source: str, known_actions: set[str]) -> Skill:
         raise SkillError(f"{source}: description must be at most {_MAX_DESCRIPTION} characters")
     if action not in known_actions:
         raise SkillError(f"{source}: unknown action '{action}'")
-    return Skill(name=name, description=description, action=action, source=source)
+    params = _parse_params(fields.get("parameters", ""))
+    return Skill(
+        name=name,
+        description=description,
+        action=action,
+        source=source,
+        parameters=params,
+    )
+
+
+def _parse_params(raw: str) -> tuple[SkillParam, ...]:
+    if not raw.strip():
+        return ()
+    parsed: list[SkillParam] = []
+    for chunk in raw.split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        parts = [p.strip() for p in chunk.split(":", 2)]
+        if len(parts) == 3 and _NAME.match(parts[0]):
+            parsed.append(SkillParam(name=parts[0], param_type=parts[1], description=parts[2]))
+    return tuple(parsed)
 
 
 def load_skills(folder: str | Path, actions: ActionRegistry | None = None) -> SkillSet:

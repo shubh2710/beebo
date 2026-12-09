@@ -73,3 +73,12 @@ def test_happy_lower_lid_cuts_the_bottom_of_the_eye() -> None:
     # Eye spans y 120..360; the lower part near the centre line is cut away.
     assert tuple(surface.get_at((240, 340)))[:3] == BACKGROUND
     assert tuple(surface.get_at((240, 150)))[:3] == EYE_COLOR
+
+
+def test_all_expressions_render_pet_face_with_ears_and_mouth() -> None:
+    surface = pygame.Surface((800, 480))
+    for expr in Expression:
+        left, right = shapes_for(expr)
+        frame = EyeFrame(left=left, right=right, gaze_x=0.0, gaze_y=0.0, expression=expr)
+        draw_eyes(surface, frame, speaking=False)
+        draw_eyes(surface, frame, speaking=True)

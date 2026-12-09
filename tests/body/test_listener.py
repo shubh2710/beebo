@@ -20,6 +20,18 @@ def test_extract_wake_word_english_and_hindi() -> None:
     assert extract_after_wake_word("Beebo what is in my hand?") == (True, "what is in my hand?")
     assert extract_after_wake_word("hey beebo") == (True, "")
     assert extract_after_wake_word("बीबो यह क्या है?") == (True, "यह क्या है?")
+    assert extract_after_wake_word("बिबो। तुम क्या कर सकती हो") == (True, "तुम क्या कर सकती हो")
+    assert extract_after_wake_word("वीबो मौसम कैसा है") == (True, "मौसम कैसा है")
+
+
+def test_parse_languages_supports_hi_en_bilingual() -> None:
+    from body.audio.recognizer import parse_languages
+
+    assert parse_languages("hi-en") == ["hi-IN", "en-IN"]
+    assert parse_languages("en-hi") == ["en-IN", "hi-IN"]
+    assert parse_languages("hinglish") == ["hi-IN", "en-IN"]
+    assert parse_languages("hi-IN") == ["hi-IN"]
+    assert parse_languages("hi-IN, en-IN") == ["hi-IN", "en-IN"]
 
 
 class FakeChatBrain:
@@ -30,7 +42,12 @@ class FakeChatBrain:
         self.calls: list[tuple[str, bytes | None, bool]] = []
 
     def chat(
-        self, text: str, jpeg: bytes | None = None, allow_capture: bool = True
+        self,
+        text: str,
+        jpeg: bytes | None = None,
+        allow_capture: bool = True,
+        allow_commands: bool = False,
+        tool_result: str | None = None,
     ) -> ChatResult:
         self.calls.append((text, jpeg, allow_capture))
         if self.capture_first and jpeg is None and allow_capture:
@@ -213,4 +230,47 @@ def test_run_loop_turns_a_spoken_phrase_into_a_request(
     assert "[LISTEN] off" in caplog.text
     assert "[WAKE] heard 'beebo'" in caplog.text
     assert board.listening is False
+
+
+def test_listener_executes_requested_pi_command_and_returns_output() -> None:
+    from body.system.commands import CommandResult
+    from shared.constants import ACTION_RUN_COMMAND
+
+    class CommandBrain:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, bool, str | None]] = []
+
+        def chat(
+            self,
+            text: str,
+            jpeg: bytes | None = None,
+            allow_capture: bool = True,
+            allow_commands: bool = False,
+            tool_result: str | None = None,
+        ) -> ChatResult:
+            self.calls.append((text, allow_commands, tool_result))
+            if tool_result is None:
+                return ChatResult(
+                    LookStatus.OK,
+                    requested_action=ACTION_RUN_COMMAND,
+                    action_args={"command": "vcgencmd measure_temp"},
+                )
+            return ChatResult(LookStatus.OK, reply="Your Pi is 45°C!")
+
+    brain = CommandBrain()
+    speaker = FakeSpeaker()
+    listener = VoiceListener(
+        brain=brain,
+        board=ReactionBoard(),
+        speaker=speaker,
+        capture_jpeg=lambda: None,
+        camera_ready=lambda: False,
+        run_command=lambda cmd: CommandResult(ok=True, output="temp=45.0'C", exit_code=0),
+        commands_enabled=True,
+    )
+    assert listener.handle_transcript("beebo check pi temp") is True
+    assert len(brain.calls) == 2
+    assert brain.calls[0] == ("check pi temp", True, None)
+    assert brain.calls[1][2] is not None and "temp=45.0'C" in brain.calls[1][2]
+    assert speaker.said == ["Your Pi is 45°C!"]
 

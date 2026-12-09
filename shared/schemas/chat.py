@@ -1,6 +1,6 @@
 """Chat contract for POST /api/v1/chat (voice/text + optional camera frame)."""
 
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -20,12 +20,13 @@ class ChatResponse(BaseModel):
     """Body of POST /api/v1/chat, for both success and failure.
 
     `requested_action` means BRAIN needs BODY to do something (for example
-    "capture_image") and send the same message again with the result attached.
+    "capture_image" or "run_command") and send the result back.
     """
 
     success: bool
     reply: str | None = None
     requested_action: str | None = Field(default=None, max_length=40)
+    action_args: dict[str, Any] = Field(default_factory=dict)
     observation: Observation | None = None
     reaction: Reaction | None = None
     processing_time_ms: int = Field(ge=0)

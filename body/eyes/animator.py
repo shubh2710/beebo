@@ -1,4 +1,4 @@
-"""Eye animation state: smooth expression changes, blinking and wandering gaze."""
+"""Eye and pet-face animation state: smooth expression changes, blinking, gaze, and motion."""
 
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ class EyeFrame:
     right: EyeShape
     gaze_x: float
     gaze_y: float
+    expression: Expression = Expression.NEUTRAL
+    elapsed_s: float = 0.0
 
 
 class EyeAnimator:
@@ -44,6 +46,7 @@ class EyeAnimator:
         self._blink_elapsed: float | None = None
         self._until_blink = self._next_gap(_BLINK_GAP, _DEFAULT_BLINK_GAP)
         self._until_gaze = self._next_gap(_GAZE_GAP, _DEFAULT_GAZE_GAP)
+        self._elapsed_s = 0.0
 
     @property
     def expression(self) -> Expression:
@@ -58,6 +61,7 @@ class EyeAnimator:
 
     def update(self, dt: float) -> EyeFrame:
         dt = max(0.0, min(dt, 0.25))
+        self._elapsed_s += dt
         target_left, target_right = shapes_for(self._expression)
         shape_step = 1 - math.exp(-SHAPE_SPEED * dt)
         self._left = self._left.blend(target_left, shape_step)
@@ -70,6 +74,8 @@ class EyeAnimator:
             right=replace(self._right, openness=self._right.openness * lid),
             gaze_x=self._gaze[0],
             gaze_y=self._gaze[1],
+            expression=self._expression,
+            elapsed_s=self._elapsed_s,
         )
 
     def _update_gaze(self, dt: float) -> None:

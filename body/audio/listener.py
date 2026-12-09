@@ -8,6 +8,7 @@ Log tags (search the console for these to check that BEEBO is listening):
   [WAKE]   ...                       the wake word was heard; BEEBO is ready for a question
   [CHAT]   ...                       question sent to BRAIN and BRAIN's answer
   [SEE]    ...                       BRAIN asked for a photo and it was sent
+  [CMD]    ...                       BRAIN asked for a safe Raspberry Pi command
   [SAY]    ...                       what BEEBO spoke aloud
 """
 
@@ -27,16 +28,35 @@ from body.audio.microphone import (
     block_level,
     calibrate_threshold,
 )
-from body.audio.recognizer import GoogleSpeechToText
+from body.audio.recognizer import GoogleSpeechToText, parse_languages
 from body.audio.speaker import Speaker
 from body.communication.board import ReactionBoard
 from body.communication.brain_client import ChatResult, LookStatus
-from shared.constants import ACTION_CAPTURE_IMAGE
+from body.system.commands import CommandResult
+from shared.constants import ACTION_CAPTURE_IMAGE, ACTION_RUN_COMMAND
 from shared.schemas.reaction import Expression, Reaction
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_ALIASES = ("beebo", "bibo", "bebo", "बीबो", "बीबू")
+# English & Hindi speech-to-text variants of "beebo".
+_DEFAULT_ALIASES = (
+    "beebo",
+    "bibo",
+    "bebo",
+    "bbo",
+    "beebu",
+    "bibu",
+    "बीबो",
+    "बीबू",
+    "बिबो",
+    "बिबू",
+    "बीभो",
+    "बिवो",
+    "वीबो",
+    "बेबो",
+    "पीबो",
+    "हीबो",
+)
 _STOP_CHECK_SECONDS = 0.5
 _CALIBRATION_BLOCKS = 10  # about 1 second of room noise
 _FOLLOW_UP_SECONDS = 8.0
@@ -45,7 +65,12 @@ _LOG_TEXT_CHARS = 120
 
 class ChatBrain(Protocol):
     def chat(
-        self, text: str, jpeg: bytes | None = None, allow_capture: bool = True
+        self,
+        text: str,
+        jpeg: bytes | None = None,
+        allow_capture: bool = True,
+        allow_commands: bool = False,
+        tool_result: str | None = None,
     ) -> ChatResult: ...
 
 
@@ -63,16 +88,16 @@ def extract_after_wake_word(transcript: str, wake_word: str = "beebo") -> tuple[
         return False, ""
     aliases = {wake_word.strip().lower(), *_DEFAULT_ALIASES} - {""}
     joined = "|".join(re.escape(a) for a in sorted(aliases, key=len, reverse=True))
-    pattern = re.compile(rf"(?i)(?:^|[\s,!.?])(?:{joined})(?=$|[\s,!.?])")
+    pattern = re.compile(rf"(?i)(?:^|[\s,!.?।:;-])(?:{joined})(?=$|[\s,!.?।:;-])")
     match = pattern.search(cleaned)
     if not match:
         return False, ""
-    remainder = cleaned[match.end() :].lstrip(" ,!.?।").strip()
+    remainder = cleaned[match.end() :].lstrip(" ,!.?।:;-").strip()
     return True, remainder
 
 
 class VoiceListener:
-    """Hears phrases, wakes on 'beebo', asks BRAIN, and speaks the answer."""
+    """Hears phrases, wakes on 'beebo' (English/Hindi), asks BRAIN, and speaks the answer."""
 
     def __init__(
         self,
@@ -86,6 +111,8 @@ class VoiceListener:
         mic_device: str = "",
         follow_up_seconds: float = _FOLLOW_UP_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        run_command: Callable[[str], CommandResult] | None = None,
+        commands_enabled: bool = False,
     ) -> None:
         self._brain = brain
         self._board = board
@@ -97,6 +124,8 @@ class VoiceListener:
         self._mic_device = mic_device
         self._follow_up_seconds = follow_up_seconds
         self._clock = clock
+        self._run_command = run_command
+        self._commands_enabled = commands_enabled and run_command is not None
         self._follow_until = 0.0
 
     def handle_transcript(self, transcript: str) -> bool:
@@ -126,17 +155,14 @@ class VoiceListener:
     def _ask(self, message: str) -> None:
         logger.info('[CHAT] you: "%s"', message)
         has_camera = self._camera_ready()
-        result = self._brain.chat(message, allow_capture=has_camera)
+        result = self._brain.chat(
+            message,
+            allow_capture=has_camera,
+            allow_commands=self._commands_enabled,
+        )
 
         if result.status is LookStatus.OK and result.requested_action is not None:
-            jpeg = None
-            if result.requested_action == ACTION_CAPTURE_IMAGE and has_camera:
-                jpeg = self._capture_jpeg()
-            if jpeg is not None:
-                logger.info("[SEE] BRAIN asked for a photo; sending it (%d KB)", len(jpeg) // 1024)
-            else:
-                logger.info("[SEE] no photo available; answering without one")
-            result = self._brain.chat(message, jpeg, allow_capture=False)
+            result = self._handle_requested_action(message, result, has_camera)
 
         if result.status is not LookStatus.OK or not result.reply:
             logger.warning("[CHAT] no answer: %s", result.error or result.status.value)
@@ -146,6 +172,39 @@ class VoiceListener:
             self._board.publish(result.reaction)
         logger.info('[CHAT] BEEBO: "%s"', result.reply)
         self._say(result.reply)
+
+    def _handle_requested_action(
+        self, message: str, result: ChatResult, has_camera: bool
+    ) -> ChatResult:
+        if result.requested_action == ACTION_CAPTURE_IMAGE:
+            jpeg = self._capture_jpeg() if has_camera else None
+            if jpeg is not None:
+                logger.info("[SEE] BRAIN asked for a photo; sending it (%d KB)", len(jpeg) // 1024)
+            else:
+                logger.info("[SEE] no photo available; answering without one")
+            return self._brain.chat(
+                message, jpeg, allow_capture=False, allow_commands=False
+            )
+
+        if result.requested_action == ACTION_RUN_COMMAND:
+            cmd = str(result.action_args.get("command", "")).strip()
+            if self._run_command is not None and self._commands_enabled and cmd:
+                outcome = self._run_command(cmd)
+                tool_text = (
+                    f"Command: {cmd}\nExit code: {outcome.exit_code}\nOutput:\n{outcome.output}"
+                )
+            else:
+                tool_text = "Command execution is disabled on this device."
+            logger.info("[CMD] sending command output back to BRAIN")
+            return self._brain.chat(
+                message,
+                allow_capture=False,
+                allow_commands=False,
+                tool_result=tool_text,
+            )
+
+        logger.warning("[CHAT] unknown requested_action=%r", result.requested_action)
+        return self._brain.chat(message, allow_capture=False, allow_commands=False)
 
     def _say(self, text: str) -> None:
         if self._speaker is None:
@@ -168,14 +227,18 @@ class VoiceListener:
                     block = mic.read(timeout=BLOCK_SECONDS * 3)
                     if block is not None:
                         levels.append(block_level(block))
-                segmenter = PhraseSegmenter(calibrate_threshold(levels), BLOCK_SECONDS)
+                threshold = calibrate_threshold(levels)
+                segmenter = PhraseSegmenter(threshold, BLOCK_SECONDS)
                 mic.drain()
 
+                langs = parse_languages(self._language)
                 self._board.set_listening(True)
                 logger.info(
-                    "[LISTEN] on: say '%s' to talk to BEEBO (language %s)",
+                    "[LISTEN] on: say '%s' (English/Hindi) to talk to BEEBO (languages=%s, "
+                    "threshold=%.0f)",
                     self._wake_word,
-                    self._language,
+                    ",".join(langs),
+                    threshold,
                 )
                 try:
                     while not stop.is_set():
@@ -189,7 +252,7 @@ class VoiceListener:
                         pcm = segmenter.feed(block)
                         if pcm is None:
                             continue
-                        transcript = recognizer.transcribe(pcm)
+                        transcript = self._transcribe(recognizer, pcm)
                         if transcript:
                             self.handle_transcript(transcript)
                 finally:
@@ -197,6 +260,14 @@ class VoiceListener:
                     logger.info("[LISTEN] off")
         except Exception as exc:
             logger.warning("[LISTEN] off: microphone or speech recognition failed: %s", exc)
+
+    def _transcribe(self, recognizer: PhraseSource, pcm: bytes) -> str:
+        if isinstance(recognizer, GoogleSpeechToText):
+            return recognizer.transcribe(
+                pcm,
+                prefer=lambda text: extract_after_wake_word(text, self._wake_word)[0],
+            )
+        return recognizer.transcribe(pcm)
 
     def _is_speaking(self) -> bool:
         return bool(getattr(self._speaker, "speaking", False))

@@ -204,3 +204,22 @@ def test_chat_turn_model_calls_capture_skill(tmp_path: Any) -> None:
     assert turn.reply is None
     tools = models.calls[0]["config"].tools
     assert tools[0].function_declarations[0].name == "capture_image"
+
+
+def test_llm_debug_flag_logs_request_and_response_at_info(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    models = FakeModels(result=SimpleNamespace(text=json.dumps(_OBSERVATION)))
+    client = GeminiVisionClient(
+        api_key="test-key",
+        model="gemini-3.5-flash-lite",
+        timeout_seconds=5,
+        sdk_client=_sdk(models),
+        llm_debug=True,
+    )
+    with caplog.at_level(logging.INFO):
+        asyncio.run(client.analyze(_JPEG))
+    assert "[LLM] --> request" in caplog.text
+    assert "[LLM] <-- response" in caplog.text
