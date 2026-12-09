@@ -109,24 +109,46 @@ def test_clean_for_speech_strips_emojis_and_markdown() -> None:
     assert clean_for_speech("😊🎉") == ""
 
 
-def test_hindi_text_routes_to_hindi_speaker() -> None:
-    class FakeHindiSpeaker:
-        speaking = False
+def test_google_cloud_speaker_uses_unified_chirp_voice_for_hindi_and_english() -> None:
+    import io
+    import wave
+    from types import SimpleNamespace
 
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, str]] = []
-
-        def say(self, text: str, lang: str = "hi") -> bool:
-            self.calls.append((text, lang))
-            return True
-
-        def close(self) -> None:
-            pass
-
-    hindi = FakeHindiSpeaker()
-    speaker = SystemSpeaker(
-        lambda text, _rate: (["say", text], {}),
-        hindi_speaker=hindi,  # type: ignore[arg-type]
+    from body.audio.speaker import (
+        GoogleCloudSpeaker,
+        build_ssml,
+        compute_amplitude_envelope,
     )
-    assert speaker.say("नमस्ते! 😊") is True
-    assert hindi.calls == [("नमस्ते!", "hi")]
+
+    calls: list[dict[str, object]] = []
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(b"\x00\x20" * 2400)
+    fake_wav = buf.getvalue()
+
+    class FakeTtsClient:
+        def synthesize_speech(self, **kwargs: object) -> object:
+            calls.append(kwargs)
+            return SimpleNamespace(audio_content=fake_wav)
+
+    speaker = GoogleCloudSpeaker(
+        voice_hi="hi-IN-Chirp3-HD-Aoede",
+        voice_en="en-IN-Chirp3-HD-Aoede",
+        speaking_rate=0.95,
+        tts_client=FakeTtsClient(),
+    )
+
+    out_hi = speaker.synthesize("नमस्ते दोस्त!")
+    out_en = speaker.synthesize("Hello friend!")
+    assert out_hi == fake_wav and out_en == fake_wav
+    assert calls[0]["voice"].language_code == "hi-IN"
+    assert calls[0]["voice"].name == "hi-IN-Chirp3-HD-Aoede"
+    assert calls[1]["voice"].language_code == "en-IN"
+    assert calls[1]["voice"].name == "en-IN-Chirp3-HD-Aoede"
+    assert '<break time="220ms"/>' in build_ssml("नमस्ते! कैसे हो?")
+    envelope = compute_amplitude_envelope(fake_wav, step_ms=40)
+    assert len(envelope) >= 2 and max(envelope) > 0.0

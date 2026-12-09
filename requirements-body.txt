@@ -8,5 +8,7 @@ pygame-ce>=2.5,<3.0
 # Voice listening: microphone capture (sounddevice) and speech-to-text (SpeechRecognition).
 sounddevice>=0.4.6,<1.0
 SpeechRecognition>=3.10,<4.0
-# Natural Hindi text-to-speech playback via pygame.mixer.
-gTTS>=2.5,<3.0
+# Unified natural Hindi + English Text-to-Speech (Google Cloud TTS Chirp 3: HD).
+google-cloud-texttospeech>=2.16,<3.0
+# Real-time Raspberry Pi / host CPU, RAM, disk, uptime, and thermal telemetry.
+psutil>=5.9,<7.0

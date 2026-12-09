@@ -32,6 +32,7 @@ from body.audio.recognizer import GoogleSpeechToText, parse_languages
 from body.audio.speaker import Speaker
 from body.communication.board import ReactionBoard
 from body.communication.brain_client import ChatResult, LookStatus
+from body.state.store import InteractionState, LogStatus, RobotStateStore
 from body.system.commands import CommandResult
 from shared.constants import ACTION_CAPTURE_IMAGE, ACTION_RUN_COMMAND
 from shared.schemas.reaction import Expression, Reaction
@@ -113,6 +114,7 @@ class VoiceListener:
         clock: Callable[[], float] = time.monotonic,
         run_command: Callable[[str], CommandResult] | None = None,
         commands_enabled: bool = False,
+        store: RobotStateStore | None = None,
     ) -> None:
         self._brain = brain
         self._board = board
@@ -126,6 +128,7 @@ class VoiceListener:
         self._clock = clock
         self._run_command = run_command
         self._commands_enabled = commands_enabled and run_command is not None
+        self._store = store
         self._follow_until = 0.0
 
     def handle_transcript(self, transcript: str) -> bool:
@@ -135,11 +138,19 @@ class VoiceListener:
         if not text:
             return False
         logger.info('[HEARD] "%s"', text)
+        if self._store is not None:
+            self._store.update_voice(transcript=text, transcript_status="Heard")
 
         activated, message = extract_after_wake_word(text, self._wake_word)
         if activated:
             logger.info("[WAKE] heard '%s'; BEEBO is ready for your question", self._wake_word)
             self._board.publish(Reaction(expression=Expression.CURIOUS, reason="Listening."))
+            if self._store is not None:
+                self._store.set_state(
+                    InteractionState.LISTENING,
+                    f"Wake word '{self._wake_word}' detected",
+                    log_status=LogStatus.SUCCESS,
+                )
         elif self._clock() < self._follow_until:
             message = text  # still in the window after a wake word: this is the question
         else:
@@ -147,6 +158,8 @@ class VoiceListener:
 
         if not message:
             self._follow_until = self._clock() + self._follow_up_seconds
+            if self._store is not None:
+                self._store.update_voice(transcript_status="Listening for question...")
             return True
         self._ask(message)
         self._follow_until = self._clock() + self._follow_up_seconds
@@ -154,6 +167,14 @@ class VoiceListener:
 
     def _ask(self, message: str) -> None:
         logger.info('[CHAT] you: "%s"', message)
+        if self._store is not None:
+            self._store.update_voice(
+                transcript=message,
+                transcript_status="Finalized",
+                response_status="Generating...",
+            )
+            self._store.set_state(InteractionState.PROCESSING, f"Sending to LLM: {message[:60]}")
+
         has_camera = self._camera_ready()
         result = self._brain.chat(
             message,
@@ -165,29 +186,58 @@ class VoiceListener:
             result = self._handle_requested_action(message, result, has_camera)
 
         if result.status is not LookStatus.OK or not result.reply:
-            logger.warning("[CHAT] no answer: %s", result.error or result.status.value)
+            err = result.error or result.status.value
+            logger.warning("[CHAT] no answer: %s", err)
+            if self._store is not None:
+                self._store.update_voice(response_status="Error")
+                self._store.set_state(InteractionState.ERROR, f"Chat failed: {err}")
             return
 
         if result.reaction is not None:
             self._board.publish(result.reaction)
         logger.info('[CHAT] BEEBO: "%s"', result.reply)
+        if self._store is not None:
+            self._store.update_voice(response_text=result.reply, response_status="Ready")
+            if result.observation is not None:
+                self._store.update_camera(
+                    status="Analysis Completed",
+                    analysis_summary=result.observation.description,
+                )
+            self._store.add_log(
+                "LLM",
+                f"Response ready ({result.processing_time_ms}ms)",
+                status=LogStatus.SUCCESS,
+                duration_ms=result.processing_time_ms,
+            )
         self._say(result.reply)
 
     def _handle_requested_action(
         self, message: str, result: ChatResult, has_camera: bool
     ) -> ChatResult:
         if result.requested_action == ACTION_CAPTURE_IMAGE:
+            if self._store is not None:
+                self._store.set_state(InteractionState.CAPTURING_IMAGE, "Capturing camera photo")
+                self._store.update_camera(status="Capturing Image", trigger_flash=True)
             jpeg = self._capture_jpeg() if has_camera else None
             if jpeg is not None:
                 logger.info("[SEE] BRAIN asked for a photo; sending it (%d KB)", len(jpeg) // 1024)
+                if self._store is not None:
+                    self._store.update_camera(status="Analyzing Image", last_jpeg=jpeg)
+                    self._store.set_state(
+                        InteractionState.ANALYZING_IMAGE, "Analyzing captured photo with Gemini"
+                    )
             else:
                 logger.info("[SEE] no photo available; answering without one")
+                if self._store is not None:
+                    self._store.update_camera(status="Camera Unavailable")
             return self._brain.chat(
                 message, jpeg, allow_capture=False, allow_commands=False
             )
 
         if result.requested_action == ACTION_RUN_COMMAND:
             cmd = str(result.action_args.get("command", "")).strip()
+            if self._store is not None:
+                self._store.set_state(InteractionState.EXECUTING_AGENT, f"Running command: {cmd}")
             if self._run_command is not None and self._commands_enabled and cmd:
                 outcome = self._run_command(cmd)
                 tool_text = (
@@ -233,6 +283,13 @@ class VoiceListener:
 
                 langs = parse_languages(self._language)
                 self._board.set_listening(True)
+                if self._store is not None:
+                    self._store.update_system(mic_ok=True)
+                    self._store.add_log(
+                        "MIC",
+                        f"Microphone open (languages={','.join(langs)})",
+                        status=LogStatus.SUCCESS,
+                    )
                 logger.info(
                     "[LISTEN] on: say '%s' (English/Hindi) to talk to BEEBO (languages=%s, "
                     "threshold=%.0f)",
@@ -249,16 +306,40 @@ class VoiceListener:
                             # Do not hear BEEBO's own voice.
                             mic.drain()
                             continue
+                        if self._store is not None:
+                            norm = min(1.0, block_level(block) / max(1500.0, threshold * 3.0))
+                            self._store.push_audio_level(norm)
+                        was_in_phrase = segmenter.in_phrase
                         pcm = segmenter.feed(block)
+                        if self._store is not None and not was_in_phrase and segmenter.in_phrase:
+                            self._store.set_state(InteractionState.LISTENING, "Capturing voice...")
+                            self._store.update_voice(transcript_status="Listening...")
                         if pcm is None:
                             continue
+                        if self._store is not None:
+                            self._store.set_state(
+                                InteractionState.TRANSCRIBING, "Transcribing user speech..."
+                            )
+                            self._store.update_voice(transcript_status="Transcribing...")
                         transcript = self._transcribe(recognizer, pcm)
                         if transcript:
-                            self.handle_transcript(transcript)
+                            handled = self.handle_transcript(transcript)
+                            if not handled and self._store is not None:
+                                self._store.set_state(
+                                    InteractionState.IDLE, "Waiting for wake word"
+                                )
+                        elif self._store is not None:
+                            self._store.set_state(InteractionState.IDLE, "Waiting for wake word")
+                            self._store.update_voice(transcript_status="Waiting for wake word")
                 finally:
                     self._board.set_listening(False)
+                    if self._store is not None:
+                        self._store.update_system(mic_ok=False)
                     logger.info("[LISTEN] off")
         except Exception as exc:
+            if self._store is not None:
+                self._store.update_system(mic_ok=False)
+                self._store.add_log("MIC", f"Microphone error: {exc}", status=LogStatus.ERROR)
             logger.warning("[LISTEN] off: microphone or speech recognition failed: %s", exc)
 
     def _transcribe(self, recognizer: PhraseSource, pcm: bytes) -> str:

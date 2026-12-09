@@ -1,4 +1,4 @@
-"""Main-thread loops: draw the pet face (or log expressions when there is no display)."""
+"""Main-thread loops: draw the two-panel futuristic dashboard (or log expressions headless)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from body.communication.board import ReactionBoard
 from body.eyes.animator import EyeAnimator
+from body.state.store import RobotStateStore
 from shared.schemas.reaction import Expression
 
 logger = logging.getLogger(__name__)
@@ -25,21 +26,22 @@ def run_eyes(
     fps: int,
     deadline: float | None,
     is_speaking: Callable[[], bool] | None = None,
+    store: RobotStateStore | None = None,
 ) -> None:
     """Render until the window closes, `stop` is set, or the deadline passes."""
 
-    from body.eyes.renderer import EyeWindow
+    from body.ui.dashboard import DashboardWindow
 
-    window = EyeWindow(width, height, fullscreen)
+    state_store = store or RobotStateStore()
+    window = DashboardWindow(width, height, fullscreen)
     animator = EyeAnimator()
     try:
         dt = 0.0
         while not stop.is_set() and not _past(deadline):
-            if window.should_close():
+            if window.handle_events(state_store):
                 break
             _show(animator, board.expression())
-            speaking = bool(is_speaking()) if is_speaking is not None else False
-            window.draw(animator.update(dt), board.listening, speaking=speaking)
+            window.draw(animator.update(dt), state_store.snapshot())
             dt = window.tick(fps)
     finally:
         window.close()

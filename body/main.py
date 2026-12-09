@@ -1,7 +1,8 @@
 """BEEBO BODY entry point. Run from the repository root: python -m body.main
 
-The eye loop runs on the main thread. Camera capture and BRAIN requests run on a
-background thread, so a slow AI call never freezes the eyes.
+The futuristic two-panel dashboard runs on the main thread (Pygame). Camera capture,
+voice listening, Google Cloud TTS, and Raspberry Pi system telemetry run on background
+daemon threads, so nothing ever freezes the UI loop.
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ from body.communication.board import ReactionBoard
 from body.communication.brain_client import BrainClient
 from body.communication.worker import LookSettings, LookWorker
 from body.config import BodySettings, get_settings
+from body.state.store import LogStatus, RobotStateStore
 from body.system.commands import CommandRunner
+from body.system.telemetry import SystemMonitor
 from shared.constants import APP_VERSION, SERVICE_BODY
 from shared.logging_config import setup_logging
 
@@ -45,16 +48,33 @@ def main(argv: list[str] | None = None) -> int:
 
     deadline = time.monotonic() + args.seconds if args.seconds > 0 else None
     board = ReactionBoard()
+    store = RobotStateStore()
     stop = threading.Event()
+
+    store.add_log("SYSTEM", f"BEEBO BODY v{APP_VERSION} started", status=LogStatus.INFO)
+
+    monitor = SystemMonitor(store, interval_seconds=2.0)
+    monitor_thread = threading.Thread(
+        target=monitor.run, args=(stop,), name="system-monitor", daemon=True
+    )
+    monitor_thread.start()
+
     brain = BrainClient(settings.brain_url, settings.request_timeout_seconds)
     health = brain.health()
     if health is None:
         logger.warning("BRAIN is not reachable yet", extra={"brain_url": settings.brain_url})
+        store.update_system(brain_online=False)
+        store.add_log(
+            "BRAIN", f"Waiting for BRAIN at {settings.brain_url}", status=LogStatus.WORKING
+        )
     else:
         board.set_online(True)
+        store.update_system(brain_online=True)
+        store.add_log("BRAIN", f"Connected to BRAIN v{health.version}", status=LogStatus.SUCCESS)
         logger.info("BRAIN is reachable", extra={"brain_version": health.version})
 
-    speaker = _make_speaker(settings)
+    speaker = _make_speaker(settings, store)
+    store.update_system(speaker_ok=speaker is not None)
     talker = Talker(speaker, settings.speech_min_interval_seconds) if speaker is not None else None
     command_runner = CommandRunner(
         enabled=settings.commands_enabled,
@@ -62,7 +82,12 @@ def main(argv: list[str] | None = None) -> int:
         timeout_seconds=settings.command_timeout_seconds,
     )
     worker = LookWorker(
-        brain, board, _look_settings(settings), _camera_opener(settings), talker=talker
+        brain,
+        board,
+        _look_settings(settings),
+        _camera_opener(settings),
+        talker=talker,
+        store=store,
     )
     thread = threading.Thread(target=worker.run, args=(stop,), name="look-worker", daemon=True)
     thread.start()
@@ -80,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
             mic_device=settings.mic_device,
             run_command=command_runner.run,
             commands_enabled=command_runner.enabled,
+            store=store,
         )
         voice_thread = threading.Thread(
             target=listener.run, args=(stop,), name="voice-listener", daemon=True
@@ -90,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("voice listening disabled (BEEBO_BODY_LISTEN_ENABLED=false)")
 
     try:
-        _run_front(settings, board, stop, deadline, speaker)
+        _run_front(settings, board, stop, deadline, speaker, store)
     except KeyboardInterrupt:
         pass
     finally:
@@ -98,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         thread.join(_WORKER_JOIN_SECONDS)
         if voice_thread is not None:
             voice_thread.join(_WORKER_JOIN_SECONDS)
+        monitor_thread.join(1.0)
         if talker is not None:
             talker.close()
         # A worker stuck opening the camera or in a long BRAIN request still uses the client;
@@ -114,6 +141,7 @@ def _run_front(
     stop: threading.Event,
     deadline: float | None,
     speaker: Speaker | None = None,
+    store: RobotStateStore | None = None,
 ) -> None:
     if settings.display_enabled:
         try:
@@ -126,6 +154,7 @@ def _run_front(
                 settings.fps,
                 deadline,
                 is_speaking=lambda: bool(getattr(speaker, "speaking", False)),
+                store=store,
             )
             return
         except Exception:
@@ -133,11 +162,19 @@ def _run_front(
     run_headless(board, stop, deadline)
 
 
-def _make_speaker(settings: BodySettings) -> Speaker | None:
+def _make_speaker(settings: BodySettings, store: RobotStateStore) -> Speaker | None:
     if not settings.speech_enabled:
         logger.info("speech disabled")
         return None
-    return create_speaker(settings.speech_rate)
+    return create_speaker(
+        settings.speech_rate,
+        provider=settings.tts_provider,
+        voice_hi=settings.tts_voice_hi,
+        voice_en=settings.tts_voice_en,
+        speaking_rate=settings.tts_speaking_rate,
+        credentials_path=settings.google_credentials,
+        store=store,
+    )
 
 
 def _camera_opener(settings: BodySettings) -> Callable[[], FrameSource] | None:

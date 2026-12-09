@@ -46,7 +46,21 @@ class BodySettings(CommonSettings):
     )
 
     speech_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_SPEECH_ENABLED")
-    # -10 (slow) to 10 (fast)
+    # Unified TTS provider: "google_cloud" (Chirp 3: HD for Hindi+English) or "os".
+    tts_provider: str = Field(default="google_cloud", validation_alias="BEEBO_BODY_TTS_PROVIDER")
+    google_credentials: str = Field(
+        default="", validation_alias="GOOGLE_APPLICATION_CREDENTIALS"
+    )
+    tts_voice_hi: str = Field(
+        default="hi-IN-Chirp3-HD-Aoede", validation_alias="BEEBO_BODY_TTS_VOICE_HI"
+    )
+    tts_voice_en: str = Field(
+        default="en-IN-Chirp3-HD-Aoede", validation_alias="BEEBO_BODY_TTS_VOICE_EN"
+    )
+    tts_speaking_rate: float = Field(
+        default=0.95, ge=0.25, le=2.0, validation_alias="BEEBO_BODY_TTS_SPEAKING_RATE"
+    )
+    # -10 (slow) to 10 (fast) — used only for OS fallback voice
     speech_rate: int = Field(default=0, ge=-10, le=10, validation_alias="BEEBO_BODY_SPEECH_RATE")
     speech_min_interval_seconds: float = Field(
         default=10.0, ge=0, le=3600, validation_alias="BEEBO_BODY_SPEECH_MIN_INTERVAL_SECONDS"
@@ -71,10 +85,10 @@ class BodySettings(CommonSettings):
     display_enabled: bool = Field(default=True, validation_alias="BEEBO_BODY_DISPLAY_ENABLED")
     fullscreen: bool = Field(default=False, validation_alias="BEEBO_BODY_FULLSCREEN")
     window_width: int = Field(
-        default=800, ge=160, le=7680, validation_alias="BEEBO_BODY_WINDOW_WIDTH"
+        default=1280, ge=160, le=7680, validation_alias="BEEBO_BODY_WINDOW_WIDTH"
     )
     window_height: int = Field(
-        default=480, ge=120, le=4320, validation_alias="BEEBO_BODY_WINDOW_HEIGHT"
+        default=720, ge=120, le=4320, validation_alias="BEEBO_BODY_WINDOW_HEIGHT"
     )
     fps: int = Field(default=30, ge=5, le=120, validation_alias="BEEBO_BODY_FPS")
 

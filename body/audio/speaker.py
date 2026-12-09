@@ -1,12 +1,12 @@
-"""Text-to-speech for English & Hindi (female, childish, emoji-free).
+"""Unified natural Text-to-Speech via Google Cloud TTS (Chirp 3: HD) for BOTH Hindi & English.
 
-- English: operating system's own voice through a child process (zero network latency):
-  Windows: System.Speech via PowerShell (SSML with higher pitch + female/child hint).
-  Linux / Raspberry Pi OS: espeak-ng, espeak or spd-say (sudo apt install espeak-ng).
-- Hindi (Devanagari): uses gTTS + pygame.mixer in a background thread so Hindi speaks clearly
-  even on Windows machines without a Hindi SAPI5 voice pack; falls back to OS TTS if offline.
+Uses the same voice persona (`hi-IN-Chirp3-HD-Aoede` / `en-IN-Chirp3-HD-Aoede`) across
+Hindi and English so BEEBO always sounds like one consistent, natural voice.
 
-Speech never blocks the eye animation loop.
+Audio is synthesized as 24 kHz LINEAR16 WAV so playback via `pygame.mixer` works on both
+Windows and Raspberry Pi AND provides real-time audio amplitude for lip-sync mouth animation.
+Falls back gracefully to the local OS voice (`System.Speech` / `espeak-ng`) if Google Cloud
+credentials are not configured or offline.
 """
 
 from __future__ import annotations
@@ -20,8 +20,14 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 from collections.abc import Callable
-from typing import Protocol
+from typing import Any, Protocol
+from xml.sax.saxutils import escape as xml_escape
+
+import numpy as np
+
+from body.state.store import InteractionState, LogStatus, RobotStateStore
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +38,7 @@ _TEXT_VAR = "BEEBO_SAY_TEXT"
 _WORDS_PER_MINUTE = 175
 _WPM_PER_STEP = 15
 _DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+_SENTENCE_BREAK = re.compile(r"([.!?।])\s+")
 
 # Strips Unicode emojis, pictographs, dingbats, variation selectors, ZWJ, and markdown symbols.
 _EMOJI_AND_MARKUP = re.compile(
@@ -58,6 +65,35 @@ def clean_for_speech(text: str) -> str:
     return " ".join(cleaned.split()).strip()
 
 
+def build_ssml(text: str) -> str:
+    """Wrap text in SSML with gentle breathing pauses after sentence punctuation."""
+
+    escaped = xml_escape(text)
+    spaced = _SENTENCE_BREAK.sub(r'\1 <break time="220ms"/> ', escaped)
+    return f"<speak>{spaced}</speak>"
+
+
+def compute_amplitude_envelope(wav_bytes: bytes, step_ms: int = 40) -> list[float]:
+    """Extract normalized 0..1 RMS amplitude chunks from a 16-bit PCM WAV for lip-sync."""
+
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            rate = wf.getframerate()
+            frames = wf.readframes(wf.getnframes())
+    except Exception:
+        return []
+    if not frames or rate <= 0:
+        return []
+    samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
+    chunk = max(1, int(rate * step_ms / 1000))
+    levels: list[float] = []
+    for i in range(0, samples.size, chunk):
+        seg = samples[i : i + chunk]
+        rms = float(np.sqrt(np.mean(seg * seg)))
+        levels.append(min(1.0, rms / 9000.0))
+    return levels
+
+
 class Speaker(Protocol):
     def say(self, text: str) -> bool: ...
 
@@ -66,8 +102,6 @@ class Speaker(Protocol):
 
 def _windows(exe: str) -> Backend:
     def build(text: str, rate: int) -> tuple[list[str], dict[str, str]]:
-        # Text travels in an environment variable and is XML-escaped inside PowerShell,
-        # so quotes or characters in model output cannot inject commands or break SSML.
         lang = "hi-IN" if is_hindi(text) else "en-US"
         voice_select = (
             "$hi = $s.GetInstalledVoices() | "
@@ -143,93 +177,192 @@ def pick_backend(
     return None
 
 
-class GttsSpeaker:
-    """Speaks Hindi (and any language) via gTTS + pygame.mixer on a background thread."""
+class GoogleCloudSpeaker:
+    """Unified Google Cloud TTS speaker for both Hindi and English (Chirp 3: HD / Neural2).
 
-    def __init__(self) -> None:
+    Runs synthesis and playback on a background thread so it never blocks the UI loop,
+    and streams real-time audio amplitude to `RobotStateStore` for mouth lip-sync.
+    """
+
+    def __init__(
+        self,
+        voice_hi: str = "hi-IN-Chirp3-HD-Aoede",
+        voice_en: str = "en-IN-Chirp3-HD-Aoede",
+        speaking_rate: float = 0.95,
+        sample_rate_hz: int = 24000,
+        credentials_path: str = "",
+        fallback: Speaker | None = None,
+        store: RobotStateStore | None = None,
+        tts_client: Any | None = None,
+    ) -> None:
+        self._voice_hi = voice_hi
+        self._voice_en = voice_en
+        self._speaking_rate = speaking_rate
+        self._sample_rate_hz = sample_rate_hz
+        self._fallback = fallback
+        self._store = store
+        self._tts_client = tts_client
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._mixer_ready = False
 
+        if credentials_path.strip():
+            os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = credentials_path.strip()
+
     @property
     def speaking(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        thread_busy = self._thread is not None and self._thread.is_alive()
+        fallback_busy = bool(getattr(self._fallback, "speaking", False))
+        return thread_busy or fallback_busy
 
-    def say(self, text: str, lang: str = "hi") -> bool:
+    def _get_client(self) -> Any:
+        if self._tts_client is not None:
+            return self._tts_client
+        from google.cloud import texttospeech
+
+        self._tts_client = texttospeech.TextToSpeechClient()
+        return self._tts_client
+
+    def synthesize(self, text: str) -> bytes:
+        """Synthesize natural Hindi or English LINEAR16 WAV audio via Google Cloud TTS."""
+
+        from google.cloud import texttospeech
+
+        client = self._get_client()
+        hindi = is_hindi(text)
+        lang_code = "hi-IN" if hindi else "en-IN"
+        voice_name = self._voice_hi if hindi else self._voice_en
+        is_chirp = "chirp" in voice_name.lower()
+
+        voice = texttospeech.VoiceSelectionParams(language_code=lang_code, name=voice_name)
+        audio_config = texttospeech.AudioConfig(
+            audio_encoding=texttospeech.AudioEncoding.LINEAR16,
+            speaking_rate=self._speaking_rate,
+            sample_rate_hertz=self._sample_rate_hz,
+        )
+
+        # Chirp 3: HD handles natural phrasing from plain text punctuation; Neural2 supports SSML.
+        synthesis_input = (
+            texttospeech.SynthesisInput(text=text)
+            if is_chirp
+            else texttospeech.SynthesisInput(ssml=build_ssml(text))
+        )
+        try:
+            response = client.synthesize_speech(
+                input=synthesis_input, voice=voice, audio_config=audio_config
+            )
+        except Exception:
+            if is_chirp:
+                raise
+            # Retry with plain text if SSML is rejected by a voice.
+            response = client.synthesize_speech(
+                input=texttospeech.SynthesisInput(text=text),
+                voice=voice,
+                audio_config=audio_config,
+            )
+        return bytes(response.audio_content)
+
+    def say(self, text: str) -> bool:
         cleaned = clean_for_speech(text)
         if not cleaned or self.speaking:
             return False
         self._stop.clear()
         self._thread = threading.Thread(
-            target=self._play, args=(cleaned, lang), name="beebo-gtts", daemon=True
+            target=self._run_speech, args=(cleaned,), name="beebo-gcp-tts", daemon=True
         )
         self._thread.start()
         return True
 
-    def _play(self, text: str, lang: str) -> None:
+    def _run_speech(self, text: str) -> None:
+        started = time.perf_counter()
+        if self._store is not None:
+            self._store.set_state(InteractionState.TTS_GENERATING, "Synthesizing natural voice...")
+            self._store.update_voice(tts_status="Generating audio...")
+
+        try:
+            wav_bytes = self.synthesize(text)
+        except Exception as exc:
+            logger.warning(
+                "Google Cloud TTS failed (%s); check GOOGLE_APPLICATION_CREDENTIALS", exc
+            )
+            if self._store is not None:
+                self._store.add_log(
+                    "TTS", f"Google Cloud TTS failed: {exc}", status=LogStatus.ERROR
+                )
+                self._store.update_voice(tts_status="Fallback OS voice")
+            if self._fallback is not None:
+                self._fallback.say(text)
+            elif self._store is not None:
+                self._store.set_state(InteractionState.IDLE, "Waiting for wake word")
+            return
+
+        gen_ms = int((time.perf_counter() - started) * 1000)
+        envelope = compute_amplitude_envelope(wav_bytes, step_ms=40)
+        if self._store is not None:
+            self._store.set_state(
+                InteractionState.SPEAKING,
+                "Speaking response",
+                log_status=LogStatus.INFO,
+                duration_ms=gen_ms,
+            )
+            self._store.update_voice(tts_status="Playing audio", response_status="Speaking")
+
+        self._play_wav(wav_bytes, envelope)
+
+        if self._store is not None:
+            self._store.push_audio_level(0.0)
+            self._store.update_voice(tts_status="Completed", response_status="Ready")
+            self._store.set_state(
+                InteractionState.COMPLETED, "Voice playback completed", log_status=LogStatus.SUCCESS
+            )
+            self._store.set_state(InteractionState.IDLE, "Waiting for wake word")
+
+    def _play_wav(self, wav_bytes: bytes, envelope: list[float]) -> None:
         try:
             import pygame
-            from gtts import gTTS
-        except ImportError as exc:
-            logger.warning("Hindi TTS unavailable (install gTTS and pygame-ce): %s", exc)
-            return
 
-        buf = io.BytesIO()
-        try:
-            gTTS(text=text, lang=lang, tld="co.in").write_to_fp(buf)
-            buf.seek(0)
-        except Exception as exc:
-            logger.warning("Hindi TTS (gTTS) failed (check internet/VPN): %s", exc)
-            return
-
-        try:
             if not self._mixer_ready or not pygame.mixer.get_init():
-                pygame.mixer.init()
+                pygame.mixer.init(frequency=self._sample_rate_hz, size=-16, channels=1)
                 self._mixer_ready = True
-            pygame.mixer.music.load(buf, "mp3")
-            pygame.mixer.music.play()
-            while pygame.mixer.music.get_busy() and not self._stop.is_set():
-                time.sleep(0.05)
-            if self._stop.is_set():
-                pygame.mixer.music.stop()
+            sound = pygame.mixer.Sound(file=io.BytesIO(wav_bytes))
+            channel = sound.play()
+            idx = 0
+            while channel is not None and channel.get_busy() and not self._stop.is_set():
+                if self._store is not None:
+                    level = envelope[idx] if idx < len(envelope) else 0.25
+                    self._store.push_audio_level(level)
+                idx += 1
+                time.sleep(0.04)
+            if self._stop.is_set() and channel is not None:
+                channel.stop()
         except Exception as exc:
-            logger.warning("Hindi audio playback failed: %s", exc)
+            logger.warning("Audio playback failed: %s", exc)
 
     def close(self) -> None:
         self._stop.set()
         if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=1.0)
+            self._thread.join(timeout=1.5)
+        if self._fallback is not None:
+            self._fallback.close()
 
 
 class SystemSpeaker:
-    """Speaks one thing at a time. Uses gTTS for Hindi when available, OS voice otherwise."""
+    """Local OS voice fallback (child process). Never blocks the UI loop."""
 
-    def __init__(
-        self,
-        backend: Backend,
-        rate: int = 0,
-        hindi_speaker: GttsSpeaker | None = None,
-    ) -> None:
+    def __init__(self, backend: Backend, rate: int = 0) -> None:
         self._backend = backend
         self._rate = rate
-        self._hindi_speaker = hindi_speaker
         self._process: subprocess.Popen[bytes] | None = None
         self._broken = False
 
     @property
     def speaking(self) -> bool:
-        proc_busy = self._process is not None and self._process.poll() is None
-        hindi_busy = self._hindi_speaker is not None and self._hindi_speaker.speaking
-        return proc_busy or hindi_busy
+        return self._process is not None and self._process.poll() is None
 
     def say(self, text: str) -> bool:
         cleaned = clean_for_speech(text)
         if not cleaned or self._broken or self.speaking:
             return False
-
-        if is_hindi(cleaned) and self._hindi_speaker is not None:
-            return self._hindi_speaker.say(cleaned, lang="hi")
-
         command, extra_env = self._backend(cleaned, self._rate)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
@@ -248,27 +381,57 @@ class SystemSpeaker:
         return True
 
     def close(self) -> None:
-        if self._process is not None and self._process.poll() is None:
+        if self.speaking and self._process is not None:
             self._process.terminate()
-        if self._hindi_speaker is not None:
-            self._hindi_speaker.close()
 
 
-def create_speaker(rate: int = 0) -> SystemSpeaker | None:
-    """A speaker for this machine, or None (with a hint in the log) when there is no voice."""
+def create_speaker(
+    rate: int = 0,
+    *,
+    provider: str = "google_cloud",
+    voice_hi: str = "hi-IN-Chirp3-HD-Aoede",
+    voice_en: str = "en-IN-Chirp3-HD-Aoede",
+    speaking_rate: float = 0.95,
+    credentials_path: str = "",
+    store: RobotStateStore | None = None,
+) -> Speaker | None:
+    """Create the unified Google Cloud TTS speaker (with OS fallback) or OS-only speaker."""
 
     backend = pick_backend()
-    if backend is None:
+    fallback: SystemSpeaker | None = SystemSpeaker(backend, rate) if backend is not None else None
+
+    if provider.strip().lower() == "google_cloud":
+        creds = credentials_path.strip() or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "")
+        if creds:
+            try:
+                from google.cloud import texttospeech  # noqa: F401
+
+                logger.info(
+                    "Google Cloud TTS enabled (hi=%s, en=%s, rate=%.2f)",
+                    voice_hi,
+                    voice_en,
+                    speaking_rate,
+                )
+                return GoogleCloudSpeaker(
+                    voice_hi=voice_hi,
+                    voice_en=voice_en,
+                    speaking_rate=speaking_rate,
+                    credentials_path=creds,
+                    fallback=fallback,
+                    store=store,
+                )
+            except ImportError:
+                logger.warning(
+                    "google-cloud-texttospeech not installed; falling back to OS voice"
+                )
+        else:
+            logger.warning(
+                "GOOGLE_APPLICATION_CREDENTIALS not set; using local OS voice until configured"
+            )
+
+    if fallback is None:
         logger.warning(
             "no text-to-speech found; BEEBO will stay quiet. On Raspberry Pi OS run: "
             "sudo apt install espeak-ng"
         )
-        return None
-    hindi_speaker: GttsSpeaker | None = None
-    try:
-        import gtts  # noqa: F401
-
-        hindi_speaker = GttsSpeaker()
-    except ImportError:
-        logger.info("gTTS not installed; Hindi speech will use the OS voice")
-    return SystemSpeaker(backend, rate, hindi_speaker=hindi_speaker)
+    return fallback

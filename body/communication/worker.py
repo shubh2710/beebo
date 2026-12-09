@@ -18,6 +18,7 @@ from body.camera.capture import CameraError, FrameSource
 from body.camera.frames import FrameChangeDetector, encode_jpeg
 from body.communication.board import ReactionBoard
 from body.communication.brain_client import LookResult, LookStatus
+from body.state.store import LogStatus, RobotStateStore
 from shared.schemas.health import HealthResponse
 
 logger = logging.getLogger(__name__)
@@ -53,9 +54,11 @@ class LookWorker:
         open_camera: Callable[[], FrameSource] | None = None,
         clock: Callable[[], float] = time.monotonic,
         talker: Talker | None = None,
+        store: RobotStateStore | None = None,
     ) -> None:
         self._brain = brain
         self._talker = talker
+        self._store = store
         self._open_camera = open_camera
         self._camera: FrameSource | None = None
         self._camera_lock = threading.Lock()
@@ -99,15 +102,26 @@ class LookWorker:
     def start_camera(self) -> None:
         if self._open_camera is None:
             logger.info("camera disabled; BEEBO cannot take photos")
+            if self._store is not None:
+                self._store.update_camera(status="Camera Disabled", connected=False, active=False)
+                self._store.update_system(camera_ok=False)
             return
         started = time.monotonic()
         try:
             camera = self._open_camera()
         except CameraError as exc:
             logger.error("%s Continuing without the camera.", exc)
+            if self._store is not None:
+                self._store.update_camera(status="Camera Error", connected=False, active=False)
+                self._store.update_system(camera_ok=False)
+                self._store.add_log("CAMERA", str(exc), status=LogStatus.ERROR)
             return
         with self._camera_lock:
             self._camera = camera
+        if self._store is not None:
+            self._store.update_camera(status="Camera Ready", connected=True, active=True)
+            self._store.update_system(camera_ok=True)
+            self._store.add_log("CAMERA", "Camera connected and ready", status=LogStatus.SUCCESS)
         logger.info("camera ready", extra={"open_seconds": round(time.monotonic() - started, 1)})
 
     def next_delay(self) -> float:
@@ -184,8 +198,14 @@ class LookWorker:
 
     def _set_online(self, online: bool) -> None:
         self._board.set_online(online)
+        if self._store is not None:
+            self._store.update_system(brain_online=online)
         if not online and not self._reported_offline:
             logger.warning("BRAIN is unreachable; eyes will look sleepy until it is back")
+            if self._store is not None:
+                self._store.add_log("BRAIN", "BRAIN unreachable", status=LogStatus.ERROR)
         elif online and self._reported_offline:
             logger.info("BRAIN is reachable again")
+            if self._store is not None:
+                self._store.add_log("BRAIN", "BRAIN connected", status=LogStatus.SUCCESS)
         self._reported_offline = not online
