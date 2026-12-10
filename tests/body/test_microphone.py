@@ -5,6 +5,7 @@ import numpy as np
 from body.audio.microphone import (
     BLOCK_SECONDS,
     PhraseSegmenter,
+    _candidate_sample_rates,
     block_level,
     calibrate_threshold,
 )
@@ -61,3 +62,13 @@ def test_very_long_speech_is_cut_at_the_maximum() -> None:
     segmenter = _segmenter(max_phrase_seconds=1.0)
     outputs = [segmenter.feed(_SPEECH) for _ in range(12)]
     assert any(out is not None for out in outputs)
+
+
+def test_candidate_sample_rates_includes_device_default_and_fallbacks() -> None:
+    class _FakeSD:
+        def query_devices(self, _device: object, _kind: str) -> dict[str, float]:
+            return {"default_samplerate": 44100.0}
+
+    rates = _candidate_sample_rates(_FakeSD(), None, 16000)
+    assert rates[:3] == [16000, 44100, 48000]
+    assert len(rates) == len(set(rates))

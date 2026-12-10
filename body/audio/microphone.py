@@ -124,16 +124,36 @@ class Microphone:
     def __enter__(self) -> Microphone:
         import sounddevice as sd  # lazy: only needed when listening is enabled
 
-        self._stream = sd.InputStream(
-            samplerate=self._sample_rate,
-            channels=1,
-            dtype="int16",
-            blocksize=self._blocksize,
-            device=self._device,
-            callback=self._on_audio,
-        )
-        self._stream.start()
-        return self
+        candidates = _candidate_sample_rates(sd, self._device, self._sample_rate)
+        last_exc: Exception | None = None
+        for rate in candidates:
+            blocksize = int(rate * BLOCK_SECONDS)
+            try:
+                stream = sd.InputStream(
+                    samplerate=rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=blocksize,
+                    device=self._device,
+                    callback=self._on_audio,
+                )
+                stream.start()
+            except Exception as exc:
+                last_exc = exc
+                logger.debug("[LISTEN] sample rate %d Hz rejected (%s); trying next", rate, exc)
+                continue
+            if rate != self._sample_rate:
+                logger.info(
+                    "[LISTEN] microphone does not support %d Hz; using %d Hz instead",
+                    self._sample_rate,
+                    rate,
+                )
+            self._sample_rate = rate
+            self._blocksize = blocksize
+            self._stream = stream
+            return self
+        assert last_exc is not None
+        raise last_exc
 
     def __exit__(self, *_exc: object) -> None:
         if self._stream is not None:
@@ -161,6 +181,25 @@ class Microphone:
                 self._queue.get_nowait()
             except queue.Empty:
                 return
+
+
+def _candidate_sample_rates(
+    sd: Any, device: int | str | None, preferred: int
+) -> list[int]:
+    """Ordered sample rates to try: preferred first, then device default, then common USB rates."""
+
+    rates: list[int] = [preferred]
+    try:
+        info = sd.query_devices(device, "input")
+        default_rate = int(round(float(info.get("default_samplerate", 0))))
+        if default_rate > 0 and default_rate not in rates:
+            rates.append(default_rate)
+    except Exception:
+        pass
+    for fallback in (48000, 44100, 32000, 16000):
+        if fallback not in rates:
+            rates.append(fallback)
+    return rates
 
 
 def _parse_device(device: str) -> int | str | None:
