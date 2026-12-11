@@ -15,6 +15,7 @@ import io
 import math
 import os
 import time
+from typing import TYPE_CHECKING
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
@@ -27,7 +28,17 @@ from body.state.store import (  # noqa: E402
     LogStatus,
     RobotStateStore,
 )
+from body.ui.panels import (  # noqa: E402
+    TABS,
+    draw_hardware_tab,
+    draw_memory_tab,
+    draw_settings_tab,
+    draw_top_nav_bar,
+)
 from shared.schemas.reaction import Expression  # noqa: E402
+
+if TYPE_CHECKING:
+    from body.ui.controller import DashboardController
 
 # Sci-Fi HUD color palette (inspired by the two supplied reference images).
 BG_DARK = (4, 8, 14)
@@ -120,6 +131,8 @@ def draw_dashboard(
     log_scroll: int = 0,
     pause_btn: pygame.Rect | None = None,
     clear_btn: pygame.Rect | None = None,
+    active_tab: str = "OVERVIEW",
+    hitboxes: dict[str, pygame.Rect] | None = None,
 ) -> tuple[pygame.Rect, pygame.Rect]:
     """Render the complete two-panel futuristic robot interface onto `surface`."""
 
@@ -134,9 +147,37 @@ def draw_dashboard(
     right_rect = pygame.Rect(left_rect.right + pad, pad, w - left_rect.right - pad * 2, h - pad * 2)
 
     _draw_left_panel(surface, left_rect, frame, snapshot, fcache)
-    p_btn, c_btn = _draw_right_panel(
-        surface, right_rect, snapshot, fcache, tcache, log_scroll, pause_btn, clear_btn
+
+    nav_h = 26
+    nav_rect = pygame.Rect(right_rect.left, right_rect.top, right_rect.width, nav_h)
+    body_rect = pygame.Rect(
+        right_rect.left,
+        nav_rect.bottom + 6,
+        right_rect.width,
+        max(60, right_rect.height - nav_h - 6),
     )
+
+    nav_hits = draw_top_nav_bar(surface, nav_rect, active_tab, snapshot, fcache, frame.elapsed_s)
+    tab_hits: dict[str, pygame.Rect] = {}
+    p_btn = pygame.Rect(0, 0, 1, 1)
+    c_btn = pygame.Rect(0, 0, 1, 1)
+
+    if active_tab == "HARDWARE":
+        tab_hits = draw_hardware_tab(surface, body_rect, snapshot, fcache)
+    elif active_tab == "MEMORY":
+        tab_hits = draw_memory_tab(surface, body_rect, snapshot, fcache)
+    elif active_tab == "SETTINGS":
+        tab_hits = draw_settings_tab(surface, body_rect, snapshot, fcache)
+    else:
+        p_btn, c_btn = _draw_right_panel(
+            surface, body_rect, snapshot, fcache, tcache, log_scroll, pause_btn, clear_btn
+        )
+
+    if hitboxes is not None:
+        hitboxes.clear()
+        hitboxes.update(nav_hits)
+        hitboxes.update(tab_hits)
+
     return p_btn, c_btn
 
 
@@ -655,23 +696,32 @@ def _draw_camera_sensors_card(
     for i, line in enumerate(_wrap(summary, max_c)[:3]):
         surface.blit(body.render(line, True, TEXT_PRIMARY), (tx, inner.top + 32 + i * 14))
 
-    # Bottom half: Connected Sensors (ONLY real connected sensors — never fabricated)
+    # Bottom half: Connected Sensors + Robot Hardware summary
     sy = inner.top + cam_h + 2
     pygame.draw.line(surface, CYAN_DIM, (inner.left, sy - 3), (inner.right, sy - 3), 1)
-    surface.blit(bold.render("SENSORS", True, AMBER), (inner.left, sy))
+    hw = snapshot.hardware
+    surface.blit(bold.render("ROBOT SENSORS & HARDWARE", True, AMBER), (inner.left, sy))
     sy += 16
-    if not snapshot.sensors:
-        none_surf = body.render("No external sensors connected.", True, TEXT_MUTED)
-        surface.blit(none_surf, (inner.left, sy))
-    else:
-        for sensor in snapshot.sensors[:3]:
-            if sy + 14 > inner.bottom:
-                break
-            scol = AMBER if sensor.status == "Warning" else GREEN
-            txt = f"{sensor.name}: {sensor.value}{sensor.unit} [{sensor.status}]"
-            line_surf = body.render(_ellipsize(txt, max(18, inner.width // 7)), True, scol)
-            surface.blit(line_surf, (inner.left, sy))
-            sy += 15
+    u = hw.ultrasonic
+    ldr = hw.ldr
+    m = hw.motors
+    u_txt = f"{u.distance_cm:.0f}cm@{u.servo_angle}d" if u.distance_cm is not None else "N/C"
+    l_txt = f"{ldr.level_label}" if ldr.connected else "N/C"
+    m_txt = f"{m.direction.upper()}" if m.connected else "N/C"
+    hw_line = f"US:{u_txt}  LDR:{l_txt}  2WD:{m_txt}"
+    surface.blit(
+        body.render(_ellipsize(hw_line, max(18, inner.width // 7)), True, CYAN_SOFT),
+        (inner.left, sy),
+    )
+    sy += 15
+    for sensor in snapshot.sensors[:2]:
+        if sy + 14 > inner.bottom:
+            break
+        scol = AMBER if sensor.status == "Warning" else GREEN
+        txt = f"{sensor.name}: {sensor.value}{sensor.unit} [{sensor.status}]"
+        line_surf = body.render(_ellipsize(txt, max(18, inner.width // 7)), True, scol)
+        surface.blit(line_surf, (inner.left, sy))
+        sy += 15
 
 
 def _draw_logs_card(
@@ -758,7 +808,13 @@ def _fmt_uptime(seconds: int) -> str:
 class DashboardWindow:
     """Interactive two-panel futuristic Pygame window."""
 
-    def __init__(self, width: int, height: int, fullscreen: bool) -> None:
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        fullscreen: bool,
+        controller: DashboardController | None = None,
+    ) -> None:
         pygame.display.init()
         flags = pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE
         size = (0, 0) if fullscreen else (width, height)
@@ -769,6 +825,9 @@ class DashboardWindow:
         self._clock = pygame.time.Clock()
         self._fonts = _FontCache()
         self._thumbs = _ThumbnailCache()
+        self._controller = controller
+        self._active_tab = "OVERVIEW"
+        self._hitboxes: dict[str, pygame.Rect] = {}
         self._log_scroll = 0
         self._pause_btn = pygame.Rect(0, 0, 1, 1)
         self._clear_btn = pygame.Rect(0, 0, 1, 1)
@@ -791,6 +850,10 @@ class DashboardWindow:
                     self._log_scroll = min(150, self._log_scroll + 2)
                 elif event.key == pygame.K_DOWN:
                     self._log_scroll = max(0, self._log_scroll - 2)
+                elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4):
+                    idx = event.key - pygame.K_1
+                    if 0 <= idx < len(TABS):
+                        self._switch_tab(TABS[idx])
             elif event.type == pygame.MOUSEWHEEL:
                 self._log_scroll = max(0, min(150, self._log_scroll + event.y * 2))
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -799,7 +862,54 @@ class DashboardWindow:
                 elif self._clear_btn.collidepoint(event.pos):
                     store.clear_logs()
                     self._log_scroll = 0
+                else:
+                    self._handle_hitbox_click(event.pos, store)
         return False
+
+    def _switch_tab(self, tab: str) -> None:
+        self._active_tab = tab
+        if tab == "MEMORY" and self._controller is not None:
+            self._controller.refresh_memories()
+            self._controller.refresh_files()
+
+    def _handle_hitbox_click(self, pos: tuple[int, int], store: RobotStateStore) -> None:
+        for key, rect in list(self._hitboxes.items()):
+            if not rect.collidepoint(pos):
+                continue
+            if key.startswith("tab:"):
+                self._switch_tab(key.split(":", 1)[1])
+                return
+            if self._controller is None:
+                return
+            if key == "action:upload_file":
+                self._controller.open_file_upload_dialog()
+            elif key == "action:refresh_memory":
+                self._controller.refresh_memories()
+                self._controller.refresh_files()
+            elif key == "action:scan":
+                self._controller.scan_obstacles()
+            elif key.startswith("toggle:"):
+                comp = key.split(":", 1)[1]
+                snap = store.snapshot().hardware
+                cur_enabled = getattr(snap, comp).enabled
+                self._controller.toggle_hardware(comp, not cur_enabled)
+            elif key.startswith("move:"):
+                self._controller.move_robot(key.split(":", 1)[1])
+            elif key == "cam:left":
+                self._controller.nudge_camera(-15, 0)
+            elif key == "cam:right":
+                self._controller.nudge_camera(15, 0)
+            elif key == "cam:up":
+                self._controller.nudge_camera(0, 15)
+            elif key == "cam:down":
+                self._controller.nudge_camera(0, -15)
+            elif key == "cam:center":
+                self._controller.center_camera()
+            elif key.startswith("del_mem:"):
+                self._controller.delete_memory(int(key.split(":", 1)[1]))
+            elif key.startswith("del_file:"):
+                self._controller.delete_file(key.split(":", 1)[1])
+            return
 
     def draw(self, frame: EyeFrame, snapshot: DashboardSnapshot) -> None:
         self._pause_btn, self._clear_btn = draw_dashboard(
@@ -811,6 +921,8 @@ class DashboardWindow:
             log_scroll=self._log_scroll,
             pause_btn=self._pause_btn,
             clear_btn=self._clear_btn,
+            active_tab=self._active_tab,
+            hitboxes=self._hitboxes,
         )
         pygame.display.flip()
 

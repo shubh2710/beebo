@@ -61,6 +61,7 @@ class TurnResult:
     reply: str | None = None
     requested_action: str | None = None
     action_args: dict[str, Any] = field(default_factory=dict)
+    memory_saved: str | None = None
 
 
 class VisionClient(Protocol):
@@ -82,6 +83,8 @@ class VisionClient(Protocol):
         can_capture: bool,
         can_run_command: bool = False,
         tool_result: str | None = None,
+        vector_memory: Any = None,
+        file_store: Any = None,
     ) -> TurnResult: ...
 
     async def summarize(self, existing_summary: str, dropped: list[ChatExchange]) -> str: ...
@@ -239,10 +242,17 @@ class GeminiVisionClient:
         can_capture: bool,
         can_run_command: bool = False,
         tool_result: str | None = None,
+        vector_memory: Any = None,
+        file_store: Any = None,
     ) -> TurnResult:
         """Text-only turn run through the LangGraph agent loop with all skills in memory."""
 
-        ctx = ActionContext(can_capture=can_capture, can_run_command=can_run_command)
+        ctx = ActionContext(
+            can_capture=can_capture,
+            can_run_command=can_run_command,
+            vector_memory=vector_memory,
+            file_store=file_store,
+        )
         system_prompt = with_capabilities(TURN_SYSTEM_PROMPT, skills.capabilities_summary())
         declarations = [] if tool_result is not None else skills.declarations()
 
@@ -281,6 +291,7 @@ class GeminiVisionClient:
             reply=final_state.get("reply"),
             requested_action=final_state.get("requested_action"),
             action_args=dict(final_state.get("action_args") or {}),
+            memory_saved=ctx.saved_memories[-1] if ctx.saved_memories else None,
         )
 
     async def summarize(self, existing_summary: str, dropped: list[ChatExchange]) -> str:

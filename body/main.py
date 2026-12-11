@@ -22,9 +22,11 @@ from body.communication.board import ReactionBoard
 from body.communication.brain_client import BrainClient
 from body.communication.worker import LookSettings, LookWorker
 from body.config import BodySettings, get_settings
+from body.hardware.manager import HardwareManager
 from body.state.store import LogStatus, RobotStateStore
 from body.system.commands import CommandRunner
 from body.system.telemetry import SystemMonitor
+from body.ui.controller import DashboardController
 from shared.constants import APP_VERSION, SERVICE_BODY
 from shared.logging_config import setup_logging
 
@@ -59,7 +61,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     monitor_thread.start()
 
+    hardware = HardwareManager(store=store)
+    hardware_thread = threading.Thread(
+        target=hardware.run, args=(stop,), name="hardware-monitor", daemon=True
+    )
+    hardware_thread.start()
+
     brain = BrainClient(settings.brain_url, settings.request_timeout_seconds)
+    controller = DashboardController(brain=brain, hardware=hardware, store=store)
     health = brain.health()
     if health is None:
         logger.warning("BRAIN is not reachable yet", extra={"brain_url": settings.brain_url})
@@ -72,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
         store.update_system(brain_online=True)
         store.add_log("BRAIN", f"Connected to BRAIN v{health.version}", status=LogStatus.SUCCESS)
         logger.info("BRAIN is reachable", extra={"brain_version": health.version})
+        controller.refresh_memories()
+        controller.refresh_files()
 
     speaker = _make_speaker(settings, store)
     store.update_system(speaker_ok=speaker is not None)
@@ -106,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
             run_command=command_runner.run,
             commands_enabled=command_runner.enabled,
             store=store,
+            hardware=hardware,
+            on_memory_saved=lambda _fact: controller.refresh_memories(),
         )
         voice_thread = threading.Thread(
             target=listener.run, args=(stop,), name="voice-listener", daemon=True
@@ -116,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("voice listening disabled (BEEBO_BODY_LISTEN_ENABLED=false)")
 
     try:
-        _run_front(settings, board, stop, deadline, speaker, store)
+        _run_front(settings, board, stop, deadline, speaker, store, controller)
     except KeyboardInterrupt:
         pass
     finally:
@@ -125,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
         if voice_thread is not None:
             voice_thread.join(_WORKER_JOIN_SECONDS)
         monitor_thread.join(1.0)
+        hardware_thread.join(1.0)
+        hardware.close()
         if talker is not None:
             talker.close()
         # A worker stuck opening the camera or in a long BRAIN request still uses the client;
@@ -142,6 +157,7 @@ def _run_front(
     deadline: float | None,
     speaker: Speaker | None = None,
     store: RobotStateStore | None = None,
+    controller: DashboardController | None = None,
 ) -> None:
     if settings.display_enabled:
         try:
@@ -155,6 +171,7 @@ def _run_front(
                 deadline,
                 is_speaking=lambda: bool(getattr(speaker, "speaking", False)),
                 store=store,
+                controller=controller,
             )
             return
         except Exception:

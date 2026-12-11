@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from shared.schemas.chat import ChatTurn
+
+if TYPE_CHECKING:
+    from brain.memory.vector_store import LightweightVectorMemory
 
 MAX_CHATS = 10
 MAX_SUMMARY_CHARS = 350
@@ -23,13 +27,22 @@ Summarizer = Callable[[str, list[ChatExchange]], Awaitable[str]]
 
 
 class ConversationMemory:
-    """Stores the last `max_chats` exchanges and a compact rolling summary of older ones."""
+    """Stores the last `max_chats` exchanges and a compact rolling summary of older ones.
 
-    def __init__(self, max_chats: int = MAX_CHATS) -> None:
+    When a `vector_store` is attached, the rolling summary and last image note are persisted
+    to SQLite automatically so BEEBO remembers the previous session after restarting.
+    """
+
+    def __init__(
+        self,
+        max_chats: int = MAX_CHATS,
+        vector_store: LightweightVectorMemory | None = None,
+    ) -> None:
         self._max_chats = max(1, max_chats)
+        self._vector_store = vector_store
         self._exchanges: list[ChatExchange] = []
-        self._summary: str = ""
-        self._last_image_note: str = ""
+        self._summary: str = vector_store.get_session_summary() if vector_store else ""
+        self._last_image_note: str = vector_store.get_last_image_note() if vector_store else ""
 
     @property
     def summary(self) -> str:
@@ -50,6 +63,8 @@ class ConversationMemory:
         cleaned = _clip(description, _MAX_NOTE_CHARS)
         if cleaned:
             self._last_image_note = cleaned
+            if self._vector_store is not None:
+                self._vector_store.set_last_image_note(cleaned)
 
     def record_exchange(
         self, user_text: str, beebo_reply: str, image_note: str | None = None
@@ -64,6 +79,12 @@ class ConversationMemory:
         )
         if image_note:
             self._last_image_note = _clip(image_note, _MAX_NOTE_CHARS)
+            if self._vector_store is not None:
+                self._vector_store.set_last_image_note(self._last_image_note)
+        if self._vector_store is not None:
+            # Keep a lightweight rolling summary persisted so restarts remember the last session.
+            rolling = _local_summary(self._summary, self._exchanges[-3:])
+            self._vector_store.set_session_summary(rolling)
 
     async def compact_if_needed(self, summarizer: Summarizer | None = None) -> bool:
         """If more than max_chats are stored, summarize the oldest ones into `summary`."""
@@ -80,11 +101,15 @@ class ConversationMemory:
                 cleaned = _clip(new_summary, MAX_SUMMARY_CHARS)
                 if cleaned:
                     self._summary = cleaned
+                    if self._vector_store is not None:
+                        self._vector_store.set_session_summary(self._summary)
                     return True
             except Exception:
                 pass
 
         self._summary = _local_summary(self._summary, dropped)
+        if self._vector_store is not None:
+            self._vector_store.set_session_summary(self._summary)
         return True
 
     def format_for_prompt(self) -> str:

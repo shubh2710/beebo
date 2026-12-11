@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
+from body.hardware.manager import HardwareSnapshot
+
 
 class InteractionState(StrEnum):
     IDLE = "IDLE"
@@ -98,6 +100,32 @@ class SystemMetrics:
 
 
 @dataclass(frozen=True)
+class MemoryItemSummary:
+    id: int
+    text: str
+    category: str = "general"
+    created_at: str = ""
+
+
+@dataclass(frozen=True)
+class MemoryState:
+    count: int = 0
+    summary: str = ""
+    items: tuple[MemoryItemSummary, ...] = ()
+    pulse_until: float = 0.0
+    last_saved_text: str = ""
+
+
+@dataclass(frozen=True)
+class SessionFileSummary:
+    file_id: str
+    filename: str
+    size_bytes: int
+    char_count: int = 0
+    uploaded_at: str = ""
+
+
+@dataclass(frozen=True)
 class DashboardSnapshot:
     state: InteractionState
     activity_description: str
@@ -108,6 +136,9 @@ class DashboardSnapshot:
     system: SystemMetrics
     logs: tuple[ActivityLogEntry, ...]
     logs_paused: bool = False
+    hardware: HardwareSnapshot = HardwareSnapshot()
+    memory: MemoryState = MemoryState()
+    session_files: tuple[SessionFileSummary, ...] = ()
 
 
 _MAX_LOGS = 200
@@ -138,6 +169,9 @@ class RobotStateStore:
         self._camera = CameraState()
         self._sensors: list[SensorReading] = []
         self._system = SystemMetrics()
+        self._hardware = HardwareSnapshot()
+        self._memory = MemoryState()
+        self._session_files: list[SessionFileSummary] = []
 
         self._logs: deque[ActivityLogEntry] = deque(maxlen=_MAX_LOGS)
         self._logs_paused = False
@@ -262,6 +296,51 @@ class RobotStateStore:
                     data[key] = value
             self._system = SystemMetrics(**data)
 
+    def update_hardware(self, hardware: HardwareSnapshot) -> None:
+        with self._lock:
+            self._hardware = hardware
+
+    def update_memory(
+        self,
+        *,
+        count: int | None = None,
+        summary: str | None = None,
+        items: list[MemoryItemSummary] | None = None,
+        saved_text: str | None = None,
+    ) -> None:
+        with self._lock:
+            cur = self._memory
+            self._memory = MemoryState(
+                count=count if count is not None else cur.count,
+                summary=summary if summary is not None else cur.summary,
+                items=tuple(items) if items is not None else cur.items,
+                pulse_until=time.monotonic() + 3.2 if saved_text else cur.pulse_until,
+                last_saved_text=saved_text if saved_text else cur.last_saved_text,
+            )
+
+    def trigger_memory_pulse(self, saved_text: str) -> None:
+        with self._lock:
+            cur = self._memory
+            self._memory = MemoryState(
+                count=cur.count + 1,
+                summary=cur.summary,
+                items=cur.items,
+                pulse_until=time.monotonic() + 3.2,
+                last_saved_text=saved_text,
+            )
+            self._logs.append(
+                ActivityLogEntry(
+                    timestamp=_now_ts(),
+                    activity="MEMORY",
+                    description=f"Saved to memory: {saved_text[:90]}",
+                    status=LogStatus.SUCCESS,
+                )
+            )
+
+    def update_session_files(self, files: list[SessionFileSummary]) -> None:
+        with self._lock:
+            self._session_files = list(files)
+
     def snapshot(self) -> DashboardSnapshot:
         with self._lock:
             logs = self._paused_logs_snapshot if self._logs_paused else tuple(self._logs)
@@ -283,6 +362,9 @@ class RobotStateStore:
                 system=self._system,
                 logs=logs,
                 logs_paused=self._logs_paused,
+                hardware=self._hardware,
+                memory=self._memory,
+                session_files=tuple(self._session_files),
             )
 
 

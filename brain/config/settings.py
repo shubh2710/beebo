@@ -25,6 +25,10 @@ class BrainSettings(CommonSettings):
     )
     # Folder of skill .md files the model may use (see skills/_TEMPLATE.md).
     skills_dir: str = Field(default="skills", validation_alias="BEEBO_BRAIN_SKILLS_DIR")
+    # Persistent SQLite + NumPy lightweight vector memory database.
+    memory_db_path: str = Field(
+        default="data/beebo_memory.db", validation_alias="BEEBO_BRAIN_MEMORY_DB_PATH"
+    )
     # JSONL record of every AI response. Empty string turns it off.
     ai_log_file: str = Field(
         default="logs/ai_responses.jsonl", validation_alias="BEEBO_BRAIN_AI_LOG_FILE"

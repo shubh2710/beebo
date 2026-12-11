@@ -32,9 +32,17 @@ from body.audio.recognizer import GoogleSpeechToText, parse_languages
 from body.audio.speaker import Speaker
 from body.communication.board import ReactionBoard
 from body.communication.brain_client import ChatResult, LookStatus
+from body.hardware.manager import HardwareManager
 from body.state.store import InteractionState, LogStatus, RobotStateStore
 from body.system.commands import CommandResult
-from shared.constants import ACTION_CAPTURE_IMAGE, ACTION_RUN_COMMAND
+from shared.constants import (
+    ACTION_CAPTURE_IMAGE,
+    ACTION_MOVE_CAMERA,
+    ACTION_MOVE_ROBOT,
+    ACTION_READ_SENSORS,
+    ACTION_RUN_COMMAND,
+    ACTION_SCAN_OBSTACLES,
+)
 from shared.schemas.reaction import Expression, Reaction
 
 logger = logging.getLogger(__name__)
@@ -115,6 +123,8 @@ class VoiceListener:
         run_command: Callable[[str], CommandResult] | None = None,
         commands_enabled: bool = False,
         store: RobotStateStore | None = None,
+        hardware: HardwareManager | None = None,
+        on_memory_saved: Callable[[str], None] | None = None,
     ) -> None:
         self._brain = brain
         self._board = board
@@ -129,6 +139,8 @@ class VoiceListener:
         self._run_command = run_command
         self._commands_enabled = commands_enabled and run_command is not None
         self._store = store
+        self._hardware = hardware
+        self._on_memory_saved = on_memory_saved
         self._follow_until = 0.0
 
     def handle_transcript(self, transcript: str) -> bool:
@@ -182,8 +194,19 @@ class VoiceListener:
             allow_commands=self._commands_enabled,
         )
 
+        if result.status is LookStatus.OK and result.memory_saved:
+            if self._store is not None:
+                self._store.trigger_memory_pulse(result.memory_saved)
+            if self._on_memory_saved is not None:
+                self._on_memory_saved(result.memory_saved)
+
         if result.status is LookStatus.OK and result.requested_action is not None:
             result = self._handle_requested_action(message, result, has_camera)
+            if result.status is LookStatus.OK and result.memory_saved:
+                if self._store is not None:
+                    self._store.trigger_memory_pulse(result.memory_saved)
+                if self._on_memory_saved is not None:
+                    self._on_memory_saved(result.memory_saved)
 
         if result.status is not LookStatus.OK or not result.reply:
             err = result.error or result.status.value
@@ -251,6 +274,73 @@ class VoiceListener:
                 allow_capture=False,
                 allow_commands=False,
                 tool_result=tool_text,
+            )
+
+        if result.requested_action == ACTION_MOVE_ROBOT:
+            direction = str(result.action_args.get("direction", "stop"))
+            speed = int(result.action_args.get("speed", 65))
+            duration_s = float(result.action_args.get("duration_s", 1.0))
+            if self._store is not None:
+                self._store.set_state(
+                    InteractionState.EXECUTING_AGENT,
+                    f"Driving 2WD motors: {direction} ({speed}%)",
+                )
+            tool_text = (
+                self._hardware.move(direction, speed=speed, duration_s=duration_s)
+                if self._hardware is not None
+                else "Hardware manager not initialized."
+            )
+            logger.info("[HW] move_robot -> %s", tool_text)
+            return self._brain.chat(
+                message, allow_capture=False, allow_commands=False, tool_result=tool_text
+            )
+
+        if result.requested_action == ACTION_SCAN_OBSTACLES:
+            mode = str(result.action_args.get("mode", "sweep"))
+            angle = int(result.action_args.get("angle", 90))
+            if self._store is not None:
+                self._store.set_state(
+                    InteractionState.READING_SENSORS, f"Ultrasonic scan ({mode})"
+                )
+            tool_text = (
+                self._hardware.scan_obstacles(mode=mode, angle=angle)
+                if self._hardware is not None
+                else "Ultrasonic scanner not initialized."
+            )
+            logger.info("[HW] scan_obstacles -> %s", tool_text)
+            return self._brain.chat(
+                message, allow_capture=False, allow_commands=False, tool_result=tool_text
+            )
+
+        if result.requested_action == ACTION_READ_SENSORS:
+            if self._store is not None:
+                self._store.set_state(InteractionState.READING_SENSORS, "Reading robot sensors")
+            tool_text = (
+                self._hardware.read_all_sensors()
+                if self._hardware is not None
+                else "Robot sensors not initialized."
+            )
+            logger.info("[HW] read_sensors -> %s", tool_text)
+            return self._brain.chat(
+                message, allow_capture=False, allow_commands=False, tool_result=tool_text
+            )
+
+        if result.requested_action == ACTION_MOVE_CAMERA:
+            pan = int(result.action_args.get("pan", 90))
+            tilt = int(result.action_args.get("tilt", 90))
+            if self._store is not None:
+                self._store.set_state(
+                    InteractionState.EXECUTING_AGENT,
+                    f"Moving camera mount pan={pan} tilt={tilt}",
+                )
+            tool_text = (
+                self._hardware.move_camera(pan=pan, tilt=tilt)
+                if self._hardware is not None
+                else "Camera servos not initialized."
+            )
+            logger.info("[HW] move_camera -> %s", tool_text)
+            return self._brain.chat(
+                message, allow_capture=False, allow_commands=False, tool_result=tool_text
             )
 
         logger.warning("[CHAT] unknown requested_action=%r", result.requested_action)

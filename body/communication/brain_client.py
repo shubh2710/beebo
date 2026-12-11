@@ -6,6 +6,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -49,6 +50,7 @@ class ChatResult:
     action_args: dict[str, Any] = field(default_factory=dict)
     reaction: Reaction | None = None
     observation: Observation | None = None
+    memory_saved: str | None = None
     error: str | None = None
     processing_time_ms: int = 0
 
@@ -207,8 +209,56 @@ class BrainClient:
             action_args=dict(body.action_args),
             reaction=body.reaction,
             observation=body.observation,
+            memory_saved=body.memory_saved,
             processing_time_ms=body.processing_time_ms,
         )
+
+    def list_memories(self) -> dict[str, Any] | None:
+        try:
+            resp = self._http.get(f"{API_V1_PREFIX}/memory")
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except (httpx.HTTPError, ValueError):
+            return None
+
+    def delete_memory(self, memory_id: int) -> bool:
+        try:
+            resp = self._http.delete(f"{API_V1_PREFIX}/memory/{memory_id}")
+            return resp.status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    def list_files(self) -> list[dict[str, Any]]:
+        try:
+            resp = self._http.get(f"{API_V1_PREFIX}/files")
+            resp.raise_for_status()
+            data = resp.json()
+            files = data.get("files", []) if isinstance(data, dict) else []
+            return files if isinstance(files, list) else []
+        except (httpx.HTTPError, ValueError):
+            return []
+
+    def upload_file(self, path: Path) -> dict[str, Any] | None:
+        try:
+            raw = path.read_bytes()
+            resp = self._http.post(
+                f"{API_V1_PREFIX}/files/upload",
+                files={"file": (path.name, raw, "application/octet-stream")},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except (OSError, httpx.HTTPError, ValueError) as exc:
+            logger.warning("[FILE] upload failed for %s: %s", path.name, exc)
+            return None
+
+    def delete_file(self, file_id: str) -> bool:
+        try:
+            resp = self._http.delete(f"{API_V1_PREFIX}/files/{file_id}")
+            return resp.status_code == 200
+        except httpx.HTTPError:
+            return False
 
     def close(self) -> None:
         self._http.close()

@@ -10,6 +10,7 @@ Flow:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import time
@@ -137,15 +138,36 @@ async def _answer_text(
 ) -> JSONResponse:
     memory: ConversationMemory = request.app.state.memory
     skills: SkillSet = request.app.state.skills
+    vector_memory = getattr(request.app.state, "vector_memory", None)
+    file_store = getattr(request.app.state, "file_store", None)
 
-    turn = await client.chat_turn(
-        user_text=user_text,
-        memory_context=memory.format_for_prompt(),
-        skills=skills,
-        can_capture=allow_capture,
-        can_run_command=allow_commands,
-        tool_result=tool_result,
-    )
+    context_parts = [memory.format_for_prompt()]
+    if vector_memory is not None:
+        relevant = vector_memory.search(user_text, top_k=4)
+        if relevant:
+            lines = [f"- [{m.category}] {m.text}" for m, _score in relevant]
+            context_parts.append("Long-term memories:\n" + "\n".join(lines))
+    if file_store is not None:
+        file_note = file_store.summary_for_prompt()
+        if file_note:
+            context_parts.append(file_note)
+    full_context = "\n\n".join(p for p in context_parts if p)
+
+    turn_kwargs: dict[str, object] = {
+        "user_text": user_text,
+        "memory_context": full_context,
+        "skills": skills,
+        "can_capture": allow_capture,
+        "can_run_command": allow_commands,
+        "tool_result": tool_result,
+    }
+    params = inspect.signature(client.chat_turn).parameters
+    if "vector_memory" in params:
+        turn_kwargs["vector_memory"] = vector_memory
+    if "file_store" in params:
+        turn_kwargs["file_store"] = file_store
+
+    turn = await client.chat_turn(**turn_kwargs)  # type: ignore[arg-type]
     elapsed = _elapsed_ms(started)
     if turn.requested_action:
         logger.info(
@@ -155,6 +177,7 @@ async def _answer_text(
             success=True,
             requested_action=turn.requested_action,
             action_args=dict(turn.action_args),
+            memory_saved=getattr(turn, "memory_saved", None),
             processing_time_ms=elapsed,
         )
         return JSONResponse(status_code=200, content=body.model_dump(mode="json"))
@@ -164,11 +187,13 @@ async def _answer_text(
     reaction = Reaction(expression=expression, reason="Chatting interactively.")
     memory.record_exchange(user_text=user_text, beebo_reply=reply)
     await memory.compact_if_needed(summarizer=client.summarize)
+    memory_saved = getattr(turn, "memory_saved", None)
     logger.info(
-        "[CHAT] U=%r | B=%r | emotion=%s | %d ms",
+        "[CHAT] U=%r | B=%r | emotion=%s | memory_saved=%r | %d ms",
         user_text,
         reply,
         expression.value,
+        memory_saved,
         elapsed,
     )
 
@@ -176,6 +201,7 @@ async def _answer_text(
         success=True,
         reply=reply,
         reaction=reaction,
+        memory_saved=memory_saved,
         processing_time_ms=elapsed,
     )
     return JSONResponse(status_code=200, content=body.model_dump(mode="json"))

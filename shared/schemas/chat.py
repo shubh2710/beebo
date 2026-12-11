@@ -29,6 +29,7 @@ class ChatResponse(BaseModel):
     action_args: dict[str, Any] = Field(default_factory=dict)
     observation: Observation | None = None
     reaction: Reaction | None = None
+    memory_saved: str | None = Field(default=None, max_length=240)
     processing_time_ms: int = Field(ge=0)
     error: str | None = None
 

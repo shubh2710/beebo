@@ -10,6 +10,7 @@ from collections.abc import Callable
 from body.communication.board import ReactionBoard
 from body.eyes.animator import EyeAnimator
 from body.state.store import RobotStateStore
+from body.ui.controller import DashboardController
 from shared.schemas.reaction import Expression
 
 logger = logging.getLogger(__name__)
@@ -27,13 +28,14 @@ def run_eyes(
     deadline: float | None,
     is_speaking: Callable[[], bool] | None = None,
     store: RobotStateStore | None = None,
+    controller: DashboardController | None = None,
 ) -> None:
     """Render until the window closes, `stop` is set, or the deadline passes."""
 
     from body.ui.dashboard import DashboardWindow
 
     state_store = store or RobotStateStore()
-    window = DashboardWindow(width, height, fullscreen)
+    window = DashboardWindow(width, height, fullscreen, controller=controller)
     animator = EyeAnimator()
     try:
         dt = 0.0

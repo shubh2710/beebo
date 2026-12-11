@@ -11,10 +11,14 @@ import uvicorn
 from fastapi import FastAPI, Request, Response
 
 from brain.api.chat import router as chat_router
+from brain.api.files import router as files_router
 from brain.api.health import router as health_router
+from brain.api.memory import router as memory_router
 from brain.api.robot import router as robot_router
 from brain.api.vision import router as vision_router
 from brain.config import get_settings
+from brain.files.reader import ActiveFileStore
+from brain.memory.vector_store import LightweightVectorMemory
 from brain.personality.memory import ConversationMemory
 from brain.personality.personality import Personality
 from brain.skills.loader import load_skills
@@ -41,6 +45,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     yield
     app.state.ai_log.close()
+    app.state.vector_memory.close()
     logger.info("BEEBO BRAIN stopped")
 
 
@@ -74,15 +79,21 @@ def create_app() -> FastAPI:
         )
         return response
 
+    settings = get_settings()
+    vector_memory = LightweightVectorMemory(settings.memory_db_path)
     app.state.inference_gate = InferenceGate()
     app.state.personality = Personality()
-    app.state.memory = ConversationMemory()
+    app.state.vector_memory = vector_memory
+    app.state.memory = ConversationMemory(vector_store=vector_memory)
+    app.state.file_store = ActiveFileStore()
     app.state.tool_registry = ToolRegistry()
-    app.state.skills = load_skills(get_settings().skills_dir)
-    app.state.ai_log = AiResponseLog(get_settings().ai_log_file)
+    app.state.skills = load_skills(settings.skills_dir)
+    app.state.ai_log = AiResponseLog(settings.ai_log_file)
     app.include_router(health_router)
     app.include_router(vision_router)
     app.include_router(chat_router)
+    app.include_router(memory_router)
+    app.include_router(files_router)
     app.include_router(robot_router)
     return app
 
