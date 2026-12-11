@@ -6,3 +6,4 @@ __pycache__/
 .env
 *.log
 logs/
+gen-lang-client-0917871445-a98acccedea2.json
